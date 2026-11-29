@@ -45,11 +45,11 @@ export interface EngineTimings {
 }
 
 const DEFAULT_TIMINGS: EngineTimings = {
-  shellLoadDelayMs: 1850,
-  bustAimDelayMs: 900,
-  aimDelayMs: 850,
-  postShotDelayMs: 1350,
-  roundEndDelayMs: 2000,
+  shellLoadDelayMs: 2800,
+  bustAimDelayMs: 1900,
+  aimDelayMs: 2100,
+  postShotDelayMs: 2400,
+  roundEndDelayMs: 2900,
 };
 
 export const INSTANT_TIMINGS: EngineTimings = {

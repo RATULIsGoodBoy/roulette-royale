@@ -1,8 +1,13 @@
 import { AudioSynth } from '../audio/AudioSynth.ts';
 import { calculateHandScore, GameEngine } from '../core/GameEngine.ts';
 import { Persistence } from '../core/Persistence.ts';
-import { ROUND_MODIFIERS, type GameStateDTO } from '../core/Types.ts';
+import { ITEM_CATALOG, ROUND_MODIFIERS, type GameStateDTO } from '../core/Types.ts';
 import { BlackRoomScene3D } from '../scene/BlackRoomScene3D.ts';
+
+interface LogEntry {
+  text: string;
+  tone: 'info' | 'danger' | 'accent' | 'success' | 'warn';
+}
 
 export class HudController {
   private engine: GameEngine;
@@ -13,20 +18,20 @@ export class HudController {
   private crtEnabled = true;
   private seatCount = 4;
   private startingHp = 3;
-  private subTickerTimer: ReturnType<typeof setTimeout> | null = null;
+  private recentLogs: LogEntry[] = [];
+  private hoverLine: string | null = null;
 
   private screenFlash = document.getElementById('screen-flash')!;
   private hudRound = document.getElementById('hud-round')!;
   private hudShells = document.getElementById('hud-shells')!;
-  private hudModifier = document.getElementById('hud-modifier')!;
+  private hudYou = document.getElementById('hud-you')!;
 
   private btnCamera = document.getElementById('btn-camera') as HTMLButtonElement;
   private btnCrt = document.getElementById('btn-crt') as HTMLButtonElement;
   private btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
   private btnExit = document.getElementById('btn-exit') as HTMLButtonElement;
 
-  private liveTicker = document.getElementById('live-ticker')!;
-  private subTicker = document.getElementById('sub-ticker')!;
+  private eventStack = document.getElementById('event-stack')!;
 
   private lobbyDock = document.getElementById('lobby-dock')!;
   private btnSeats = document.getElementById('btn-seats') as HTMLButtonElement;
@@ -35,6 +40,7 @@ export class HudController {
   private btnResume = document.getElementById('btn-resume') as HTMLButtonElement;
 
   private turnDock = document.getElementById('turn-dock')!;
+  private itemRow = document.getElementById('item-row')!;
   private btnHit = document.getElementById('btn-hit') as HTMLButtonElement;
   private btnStand = document.getElementById('btn-stand') as HTMLButtonElement;
 
@@ -53,9 +59,10 @@ export class HudController {
   startMatch(): void {
     this.audio.init();
     this.audio.resume();
+    this.recentLogs = [];
     this.lobbyDock.classList.add('hidden');
     this.hudShells.classList.remove('hidden');
-    this.hudModifier.classList.remove('hidden');
+    this.hudYou.classList.remove('hidden');
     this.btnExit.classList.remove('hidden');
     this.engine.initGame({
       playerName: 'YOU',
@@ -65,27 +72,35 @@ export class HudController {
   }
 
   setHoverHint(text: string | null): void {
-    if (!text) {
-      if (!this.subTickerTimer) this.subTicker.classList.add('hidden');
-      return;
+    this.hoverLine = text;
+    this.renderEventStack();
+  }
+
+  private pushLog(text: string, tone: LogEntry['tone'] = 'info'): void {
+    this.recentLogs.unshift({ text, tone });
+    if (this.recentLogs.length > 3) {
+      this.recentLogs.length = 3;
     }
-    this.subTicker.textContent = text;
-    this.subTicker.classList.remove('hidden');
+    this.renderEventStack();
   }
 
-  private showSubTicker(text: string, durationMs = 2800): void {
-    this.subTicker.textContent = text;
-    this.subTicker.classList.remove('hidden');
-    if (this.subTickerTimer) clearTimeout(this.subTickerTimer);
-    this.subTickerTimer = setTimeout(() => {
-      this.subTickerTimer = null;
-      this.subTicker.classList.add('hidden');
-    }, durationMs);
-  }
+  private renderEventStack(): void {
+    this.eventStack.innerHTML = '';
+    if (this.hoverLine) {
+      const hoverEl = document.createElement('div');
+      hoverEl.className = 'event-line accent';
+      hoverEl.textContent = this.hoverLine;
+      this.eventStack.appendChild(hoverEl);
+    }
 
-  private setTicker(text: string, tone: 'info' | 'danger' | 'accent' | 'success' | 'warn' = 'info'): void {
-    this.liveTicker.textContent = text;
-    this.liveTicker.className = `ticker-line ${tone}`;
+    const limit = this.hoverLine ? 2 : 3;
+    for (let i = 0; i < Math.min(limit, this.recentLogs.length); i += 1) {
+      const entry = this.recentLogs[i];
+      const div = document.createElement('div');
+      div.className = `event-line ${entry.tone}${i > 0 || this.hoverLine ? ' older' : ''}`;
+      div.textContent = entry.text;
+      this.eventStack.appendChild(div);
+    }
   }
 
   private refreshLobbyDock(): void {
@@ -101,12 +116,13 @@ export class HudController {
     this.turnDock.classList.add('hidden');
     this.targetDock.classList.add('hidden');
     this.hudShells.classList.add('hidden');
-    this.hudModifier.classList.add('hidden');
+    this.hudYou.classList.add('hidden');
     this.btnExit.classList.add('hidden');
     this.hudRound.textContent = 'BLACK ROOM';
+    this.btnDeal.textContent = 'DEAL IN — ENTER THE CIRCLE';
     this.lobbyDock.classList.remove('hidden');
-    this.scene3d.setDealPlaqueText('BLACK ROOM v2.5', 'TAP HERE TO DEAL IN', true);
-    this.setTicker('Tap the 3D Table Contract or DEAL IN below. Last survivor wins!', 'accent');
+    this.recentLogs = [];
+    this.pushLog('BLACK ROOM — Win the hand to command the turret. Last survivor wins.', 'accent');
     this.refreshLobbyDock();
   }
 
@@ -128,9 +144,10 @@ export class HudController {
       if (!saved) return;
       this.audio.init();
       this.audio.resume();
+      this.recentLogs = [];
       this.lobbyDock.classList.add('hidden');
       this.hudShells.classList.remove('hidden');
-      this.hudModifier.classList.remove('hidden');
+      this.hudYou.classList.remove('hidden');
       this.btnExit.classList.remove('hidden');
       this.engine.restoreFromDTO(saved);
     });
@@ -147,8 +164,8 @@ export class HudController {
 
     this.btnCamera.addEventListener('click', () => {
       const mode = this.scene3d.toggleCameraView();
-      this.btnCamera.classList.toggle('active', mode === 'TACTICAL_TOP');
-      this.btnCamera.textContent = mode === 'TACTICAL_TOP' ? 'TOP' : 'CAM';
+      this.btnCamera.classList.toggle('active', mode === 'OVERHEAD');
+      this.btnCamera.textContent = mode === 'OVERHEAD' ? 'TOP' : 'CAM';
     });
 
     this.btnCrt.addEventListener('click', () => {
@@ -213,12 +230,9 @@ export class HudController {
       this.engine.events.on('SHELL_BATCH_REVEALED', ({ liveCount, blankCount, isReload }) => {
         this.audio.playShellLoad();
         this.audio.playCylinderSpin();
-        this.showSubTicker(
-          isReload
-            ? `AUTO-RELOAD: ${liveCount} LIVE · ${blankCount} BLANK loaded!`
-            : `ROUND ${this.engine.round}: ${liveCount} LIVE · ${blankCount} BLANK shuffled into turret!`,
-          2200,
-        );
+        if (isReload) {
+          this.pushLog(`AUTO-RELOAD: ${liveCount} LIVE · ${blankCount} BLANK loaded!`, 'accent');
+        }
       }),
     );
 
@@ -229,17 +243,13 @@ export class HudController {
     );
 
     this.unsubs.push(
-      this.engine.events.on('ITEM_USED', ({ playerId, itemId, detail }) => {
+      this.engine.events.on('ITEM_USED', ({ itemId }) => {
         if (itemId === 'SAW') this.audio.playSawMetal();
         else if (itemId === 'BEER') this.audio.playBeerRack();
         else if (itemId === 'INVERTER') this.audio.playInverterZap();
         else if (itemId === 'MAGNIFIER') this.audio.playMagnifierHum();
         else if (itemId === 'PANIC_BUTTON') this.audio.playCylinderSpin();
         else this.audio.playHammerCock();
-
-        if (playerId === 'human') {
-          this.showSubTicker(detail, 3200);
-        }
       }),
     );
 
@@ -247,37 +257,43 @@ export class HudController {
       this.engine.events.on('TARGET_SELECT_REQUIRED', ({ purpose, validTargetIds, canShootSelf }) => {
         this.targetDock.innerHTML = '';
 
+        const row1 = document.createElement('div');
+        row1.className = 'dock-row';
         if (purpose === 'TURRET_FIRE' && canShootSelf) {
           const selfBtn = document.createElement('button');
-          selfBtn.className = 'dock-pill gold';
-          selfBtn.textContent = 'SHOOT SELF (+EXTRA SHOT)';
+          selfBtn.className = 'hw-btn gold wide';
+          selfBtn.textContent = 'SHOOT SELF — BLANK GRANTS EXTRA SHOT (+1 DMG)';
           selfBtn.addEventListener('click', () => this.engine.selectTarget('human'));
-          this.targetDock.appendChild(selfBtn);
+          row1.appendChild(selfBtn);
+          this.targetDock.appendChild(row1);
         }
 
+        const row2 = document.createElement('div');
+        row2.className = 'dock-row';
         for (const id of validTargetIds) {
           const p = this.engine.getPlayerById(id);
           if (!p) continue;
           const btn = document.createElement('button');
-          btn.className = 'dock-pill danger';
-          btn.textContent = `${p.name.split(' ')[0]} (${p.hp}HP · ${calculateHandScore(p.cards).total})`;
+          btn.className = 'hw-btn danger big';
+          btn.textContent = `FIRE: ${p.name.split(' ')[0]} (${p.hp}HP)`;
           btn.addEventListener('click', () => this.engine.selectTarget(id));
-          this.targetDock.appendChild(btn);
+          row2.appendChild(btn);
         }
 
         if (purpose === 'HANDCUFFS') {
           const cancel = document.createElement('button');
-          cancel.className = 'dock-pill';
+          cancel.className = 'hw-btn subtle';
           cancel.textContent = 'CANCEL';
           cancel.addEventListener('click', () => this.engine.cancelTargetSelection());
-          this.targetDock.appendChild(cancel);
+          row2.appendChild(cancel);
         }
-
+        this.targetDock.appendChild(row2);
         this.targetDock.classList.remove('hidden');
-        this.setTicker(
+
+        this.pushLog(
           purpose === 'HANDCUFFS'
-            ? 'Tap an opponent in 3D to lock SHOCK CUFFS!'
-            : 'YOU OWN THE TURRET! Tap an opponent in 3D, or tap SHOOT SELF for an Extra Shot!',
+            ? 'CHOOSE AN ENFORCER TO LOCK WITH SHOCK CUFFS.'
+            : 'YOU WON THE HAND — AIM THE TURRET AT AN OPPONENT OR GAMBLE ON YOURSELF!',
           'warn',
         );
       }),
@@ -305,13 +321,13 @@ export class HudController {
     this.unsubs.push(
       this.engine.events.on('BOT_DIALOGUE', ({ playerId, text }) => {
         const bot = this.engine.getPlayerById(playerId);
-        this.showSubTicker(`${bot ? bot.name.split(' ')[0] : 'RIVAL'}: "${text}"`, 2500);
+        this.pushLog(`${bot ? bot.name.split(' ')[0] : 'RIVAL'}: "${text}"`, 'info');
       }),
     );
 
     this.unsubs.push(
       this.engine.events.on('LOG_MESSAGE', ({ text, tone }) => {
-        this.setTicker(text, tone);
+        this.pushLog(text, tone);
       }),
     );
 
@@ -323,8 +339,8 @@ export class HudController {
         if (victory) this.audio.playVictory();
         else this.audio.playDefeat();
 
-        this.setTicker(
-          `${victory ? '🏆 VICTORY' : '💀 ELIMINATED'} (R${roundsSurvived}) — ${reason}`,
+        this.pushLog(
+          `${victory ? '🏆 VICTORY' : '💀 ELIMINATED'} (ROUND ${roundsSurvived}) — ${reason}`,
           victory ? 'success' : 'danger',
         );
         this.btnDeal.textContent = 'PLAY AGAIN';
@@ -344,18 +360,20 @@ export class HudController {
   private syncHud(state: GameStateDTO): void {
     if (state.phase === 'LOBBY') return;
 
-    this.hudRound.textContent = `R${String(state.round).padStart(2, '0')}`;
+    this.hudRound.textContent = `R${String(state.round).padStart(2, '0')} · ${ROUND_MODIFIERS[state.modifier].name.split(' ')[0]}`;
     const live = state.shells.filter((s) => s === 'LIVE').length;
     const blank = state.shells.length - live;
     this.hudShells.textContent = `${live} LIVE · ${blank} BLANK`;
-    this.hudModifier.textContent = ROUND_MODIFIERS[state.modifier].name;
 
     const human = state.players[0];
     if (human) {
+      const hs = calculateHandScore(human.cards);
+      const hearts = '♥'.repeat(Math.max(0, human.hp)) + '♡'.repeat(Math.max(0, human.maxHp - human.hp));
+      this.hudYou.textContent = `HAND ${hs.total} · ${hearts}`;
       this.audio.setPanicHeartbeat(!human.eliminated && human.hp <= 1 && state.phase !== 'GAME_OVER');
     }
 
-    // ZERO bottom UI when it's NOT the player's turn!
+    // 0% bottom UI when it's NOT your active turn!
     const isHumanTurn =
       state.phase === 'PLAYER_TURN' &&
       state.players[state.currentTurnIndex]?.id === 'human' &&
@@ -368,10 +386,28 @@ export class HudController {
       this.targetDock.classList.add('hidden');
     }
 
-    if (isHumanTurn) {
+    if (isHumanTurn && human) {
       const hs = calculateHandScore(human.cards);
       this.btnHit.textContent = `HIT (${hs.total})`;
-      this.btnStand.textContent = `STAND`;
+      this.btnStand.textContent = 'STAND';
+
+      // Render large, easy-to-tap item hardware buttons synced with 3D table items
+      this.itemRow.innerHTML = '';
+      const canUseMore = human.itemsUsedThisTurn < 2;
+      human.inventory.forEach((itemId, idx) => {
+        const meta = ITEM_CATALOG[itemId];
+        const btn = document.createElement('button');
+        btn.className = 'hw-btn item-btn';
+        btn.style.borderColor = meta.color;
+        btn.disabled = !canUseMore;
+        btn.title = `${meta.name}: ${meta.description}`;
+        btn.textContent = `${meta.icon} ${meta.shortCode}`;
+        btn.addEventListener('click', () => {
+          this.audio.resume();
+          this.engine.useItem('human', idx);
+        });
+        this.itemRow.appendChild(btn);
+      });
     }
   }
 

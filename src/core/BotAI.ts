@@ -41,7 +41,7 @@ export class BotAI {
 
   constructor(engine: GameEngine, options?: { actionDelayMs?: number; rng?: () => number }) {
     this.engine = engine;
-    this.actionDelayMs = options?.actionDelayMs ?? 900;
+    this.actionDelayMs = options?.actionDelayMs ?? 2100;
     this.rng = options?.rng ?? Math.random;
     this.bindEvents();
   }

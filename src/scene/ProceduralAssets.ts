@@ -15,8 +15,186 @@ function suitGlyph(suit: Suit): string {
     case 'C':
       return '♣';
     case 'J':
-      return '🃏';
+      return '★';
   }
+}
+
+export function createConcreteWallTexture(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#25282c';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Concrete slab seams & form bolt holes
+  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+  ctx.lineWidth = 4;
+  for (let y = 0; y < 512; y += 128) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+  for (let x = 0; x < 512; x += 256) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 512);
+    ctx.stroke();
+  }
+
+  // Mottled concrete grime, moisture drips & surface pitting
+  for (let i = 0; i < 9000; i += 1) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const v = 22 + Math.floor(Math.random() * 34);
+    ctx.fillStyle = `rgba(${v},${v + 2},${v + 4},0.28)`;
+    ctx.fillRect(x, y, 2 + Math.random() * 4, 2 + Math.random() * 4);
+  }
+
+  // Vertical damp water streaks
+  for (let i = 0; i < 36; i += 1) {
+    const x = Math.random() * 512;
+    const g = ctx.createLinearGradient(x, 0, x, 260 + Math.random() * 252);
+    g.addColorStop(0, 'rgba(8, 10, 12, 0.45)');
+    g.addColorStop(1, 'rgba(8, 10, 12, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x, 0, 6 + Math.random() * 14, 512);
+  }
+
+  // Formwork tie holes
+  ctx.fillStyle = '#0d0e11';
+  for (let y = 64; y < 512; y += 128) {
+    for (let x = 64; x < 512; x += 128) {
+      ctx.beginPath();
+      ctx.arc(x, y, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(4, 2);
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const bumpMap = new THREE.CanvasTexture(canvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(4, 2);
+  return { map, bumpMap };
+}
+
+export function createBrushedSteelTexture(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#363b42';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Fine machined brushed steel striations & edge wear
+  for (let i = 0; i < 1600; i += 1) {
+    const y = Math.random() * 256;
+    const x = Math.random() * 256;
+    const len = 18 + Math.random() * 90;
+    const bright = Math.random() > 0.5 ? 92 : 24;
+    ctx.fillStyle = `rgba(${bright},${bright + 4},${bright + 10},0.16)`;
+    ctx.fillRect(x, y, len, 1);
+  }
+
+  // Subtle oil & carbon fouling blotches
+  for (let i = 0; i < 60; i += 1) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 6 + Math.random() * 18;
+    const g = ctx.createRadialGradient(x, y, 1, x, y, r);
+    g.addColorStop(0, 'rgba(12, 13, 16, 0.35)');
+    g.addColorStop(1, 'rgba(12, 13, 16, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const bumpMap = new THREE.CanvasTexture(canvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  return { map, bumpMap };
+}
+
+export function createWoodGrainTexture(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#2d1a12';
+  ctx.fillRect(0, 0, 512, 512);
+
+  for (let y = 0; y < 512; y += 2) {
+    const wave = Math.sin(y * 0.06) * 8;
+    const tone = Math.floor(24 + Math.sin(y * 0.14 + wave * 0.1) * 14);
+    ctx.fillStyle = `rgba(${tone + 26}, ${tone + 8}, ${tone}, 0.45)`;
+    ctx.fillRect(0, y, 512, 2);
+  }
+
+  // Scratches & table wear
+  for (let i = 0; i < 250; i += 1) {
+    ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+    ctx.lineWidth = 1;
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (Math.random() - 0.5) * 40, y + (Math.random() - 0.5) * 12);
+    ctx.stroke();
+  }
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const bumpMap = new THREE.CanvasTexture(canvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  return { map, bumpMap };
+}
+
+export function createFloorGrateTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#111317';
+  ctx.fillRect(0, 0, 256, 256);
+
+  ctx.strokeStyle = '#1f242c';
+  ctx.lineWidth = 4;
+  for (let i = 0; i <= 256; i += 32) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i, 256);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, i);
+    ctx.lineTo(256, i);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(10, 10);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function createCardBackTexture(): THREE.CanvasTexture {
@@ -29,39 +207,39 @@ export function createCardBackTexture(): THREE.CanvasTexture {
   canvas.height = 360;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#0d0d12';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#121012';
+  ctx.fillRect(0, 0, 256, 360);
 
-  ctx.strokeStyle = '#c89b3c';
+  ctx.strokeStyle = '#9a7b38';
   ctx.lineWidth = 8;
-  ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+  ctx.strokeRect(12, 12, 232, 336);
 
-  ctx.strokeStyle = '#991b1b';
+  ctx.strokeStyle = '#7f1d1d';
   ctx.lineWidth = 3;
-  ctx.strokeRect(24, 24, canvas.width - 48, canvas.height - 48);
+  ctx.strokeRect(24, 24, 208, 312);
 
   ctx.save();
-  ctx.translate(canvas.width / 2, canvas.height / 2);
-  ctx.strokeStyle = 'rgba(200, 155, 60, 0.75)';
+  ctx.translate(128, 180);
+  ctx.strokeStyle = 'rgba(180, 140, 62, 0.72)';
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.arc(0, 0, 56, 0, Math.PI * 2);
+  ctx.arc(0, 0, 52, 0, Math.PI * 2);
   ctx.stroke();
 
   for (let i = 0; i < 6; i += 1) {
     const a = (i / 6) * Math.PI * 2;
     ctx.beginPath();
-    ctx.arc(Math.cos(a) * 30, Math.sin(a) * 30, 11, 0, Math.PI * 2);
-    ctx.fillStyle = i % 2 === 0 ? '#7f1d1d' : '#1f2937';
+    ctx.arc(Math.cos(a) * 28, Math.sin(a) * 28, 10, 0, Math.PI * 2);
+    ctx.fillStyle = i % 2 === 0 ? '#691313' : '#1b2028';
     ctx.fill();
     ctx.stroke();
   }
 
-  ctx.fillStyle = '#c89b3c';
+  ctx.fillStyle = '#b48d3e';
   ctx.font = 'bold 14px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('BLACK ROOM', 0, -82);
-  ctx.fillText('TURRET CIRCLE', 0, 94);
+  ctx.fillText('BLACK ROOM', 0, -80);
+  ctx.fillText('SECTOR 09', 0, 92);
   ctx.restore();
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -83,23 +261,23 @@ export function createCardFaceTexture(card: Card): THREE.CanvasTexture {
 
   if (card.rank === 'JOKER') {
     const grad = ctx.createLinearGradient(0, 0, 256, 360);
-    grad.addColorStop(0, '#2e1065');
-    grad.addColorStop(0.5, '#7e22ce');
-    grad.addColorStop(1, '#1e1b4b');
+    grad.addColorStop(0, '#1f0b3a');
+    grad.addColorStop(0.5, '#4c1d95');
+    grad.addColorStop(1, '#13091f');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, 256, 360);
 
-    ctx.strokeStyle = '#facc15';
+    ctx.strokeStyle = '#ca8a04';
     ctx.lineWidth = 8;
-    ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+    ctx.strokeRect(12, 12, 232, 336);
 
-    ctx.fillStyle = '#fef08a';
+    ctx.fillStyle = '#fde047';
     ctx.font = 'bold 28px monospace';
     ctx.textAlign = 'center';
     ctx.fillText('WILD JOKER', 128, 62);
     ctx.font = 'bold 96px serif';
-    ctx.fillText('★', 128, 210);
-    ctx.font = 'bold 28px monospace';
+    ctx.fillText('★', 128, 205);
+    ctx.font = 'bold 26px monospace';
     ctx.fillText('INSTANT 21', 128, 315);
 
     const tex = new THREE.CanvasTexture(canvas);
@@ -110,40 +288,42 @@ export function createCardFaceTexture(card: Card): THREE.CanvasTexture {
   }
 
   const isRed = card.suit === 'H' || card.suit === 'D';
-  const ink = isRed ? '#b91c1c' : '#111827';
+  const ink = isRed ? '#991b1b' : '#111317';
   const symbol = suitGlyph(card.suit);
 
+  // Aged, slightly nicotine-tinted worn cardstock (never blows out under spotlight)
   const grad = ctx.createLinearGradient(0, 0, 256, 360);
-  grad.addColorStop(0, '#e8dfcd');
-  grad.addColorStop(1, '#d4c8b0');
+  grad.addColorStop(0, '#d8ceb8');
+  grad.addColorStop(1, '#bfb297');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, 256, 360);
 
-  ctx.strokeStyle = 'rgba(155, 118, 46, 0.65)';
-  ctx.lineWidth = 5;
-  ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+  // Subtle grime edge vignette on card
+  ctx.strokeStyle = 'rgba(70, 52, 28, 0.45)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, 240, 344);
 
   ctx.fillStyle = ink;
-  ctx.font = 'bold 46px Georgia, serif';
+  ctx.font = 'bold 48px Georgia, serif';
   ctx.textAlign = 'left';
   ctx.fillText(card.rank, 22, 58);
-  ctx.font = '38px serif';
-  ctx.fillText(symbol, 24, 96);
+  ctx.font = '40px serif';
+  ctx.fillText(symbol, 24, 98);
 
   ctx.save();
-  ctx.translate(canvas.width, canvas.height);
+  ctx.translate(256, 360);
   ctx.rotate(Math.PI);
-  ctx.font = 'bold 46px Georgia, serif';
+  ctx.font = 'bold 48px Georgia, serif';
   ctx.fillText(card.rank, 22, 58);
-  ctx.font = '38px serif';
-  ctx.fillText(symbol, 24, 96);
+  ctx.font = '40px serif';
+  ctx.fillText(symbol, 24, 98);
   ctx.restore();
 
   ctx.fillStyle = ink;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = 'bold 116px serif';
-  ctx.fillText(symbol, canvas.width / 2, canvas.height / 2);
+  ctx.font = 'bold 118px serif';
+  ctx.fillText(symbol, 128, 180);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -152,219 +332,168 @@ export function createCardFaceTexture(card: Card): THREE.CanvasTexture {
   return tex;
 }
 
-export function createTableFeltTexture(): THREE.CanvasTexture {
+export function createTableFeltTexture(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 1024;
   const ctx = canvas.getContext('2d')!;
 
-  const cx = canvas.width / 2;
-  const cy = canvas.height / 2;
-  const rad = ctx.createRadialGradient(cx, cy, 40, cx, cy, 512);
-  rad.addColorStop(0, '#16382e');
-  rad.addColorStop(0.58, '#0e241d');
-  rad.addColorStop(1, '#07120e');
+  const cx = 512;
+  const cy = 512;
+  const rad = ctx.createRadialGradient(cx, cy, 35, cx, cy, 512);
+  rad.addColorStop(0, '#182b24');
+  rad.addColorStop(0.55, '#101d18');
+  rad.addColorStop(1, '#080e0c');
   ctx.fillStyle = rad;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, 1024, 1024);
 
-  for (let i = 0; i < 14000; i += 1) {
-    const x = Math.random() * canvas.width;
-    const y = Math.random() * canvas.height;
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.016)' : 'rgba(0,0,0,0.032)';
+  // Coarse wool felt fiber grain
+  for (let i = 0; i < 24000; i += 1) {
+    const x = Math.random() * 1024;
+    const y = Math.random() * 1024;
+    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.022)' : 'rgba(0,0,0,0.05)';
     ctx.fillRect(x, y, 2, 2);
   }
 
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
+  // Dark weathered oil & old crimson stain blotches near center
+  for (let i = 0; i < 18; i += 1) {
+    const a = Math.random() * Math.PI * 2;
+    const dist = 120 + Math.random() * 260;
+    const x = cx + Math.cos(a) * dist;
+    const y = cy + Math.sin(a) * dist;
+    const r = 24 + Math.random() * 64;
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, i % 3 === 0 ? 'rgba(65, 10, 12, 0.24)' : 'rgba(5, 8, 7, 0.28)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // Subtle worn stenciled brass markings (not neon!)
+  ctx.strokeStyle = 'rgba(176, 146, 78, 0.32)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 405, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(145, 32, 32, 0.45)';
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.arc(cx, cy, 390, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 148, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.22)';
+  ctx.setLineDash([10, 12]);
+  ctx.strokeStyle = 'rgba(176, 146, 78, 0.28)';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(cx, cy, 368, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(239, 68, 68, 0.62)';
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 140, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.setLineDash([12, 10]);
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.48)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 160, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 170, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
 
   for (let i = 0; i < 6; i += 1) {
     const angle = (i / 6) * Math.PI * 2;
-    ctx.strokeStyle = 'rgba(212, 175, 55, 0.18)';
+    ctx.strokeStyle = 'rgba(176, 146, 78, 0.14)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(angle) * 172, cy + Math.sin(angle) * 172);
-    ctx.lineTo(cx + Math.cos(angle) * 385, cy + Math.sin(angle) * 385);
+    ctx.moveTo(cx + Math.cos(angle) * 180, cy + Math.sin(angle) * 180);
+    ctx.lineTo(cx + Math.cos(angle) * 398, cy + Math.sin(angle) * 398);
     ctx.stroke();
   }
 
-  ctx.fillStyle = 'rgba(212, 175, 55, 0.58)';
-  ctx.font = 'bold 26px "Courier New", monospace';
+  ctx.fillStyle = 'rgba(182, 152, 86, 0.36)';
+  ctx.font = 'bold 22px "Courier New", monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('BLACK ROOM // AUTOMATED TURRET CIRCLE', cx, cy - 186);
+  ctx.fillText('BLACK ROOM // SECTOR 09', cx, cy - 196);
+  ctx.fillText('LAST SURVIVOR TAKES ALL', cx, cy + 214);
 
-  ctx.fillStyle = 'rgba(239, 68, 68, 0.62)';
-  ctx.font = 'bold 20px "Courier New", monospace';
-  ctx.fillText('WIN THE HAND · COMMAND THE GUN · LAST SURVIVOR WINS', cx, cy + 206);
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
+  const bumpMap = new THREE.CanvasTexture(canvas);
+  return { map, bumpMap };
 }
 
-export interface LabelSpriteSurface {
-  sprite: THREE.Sprite;
+export interface RailPlaqueSurface {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   texture: THREE.CanvasTexture;
 }
 
-export function createFloatingLabelSprite(
-  title: string,
-  subtitle: string,
-  accentColor: string,
-  scaleX = 1.15,
-  scaleY = 0.42,
-): LabelSpriteSurface {
+export function createRailPlaqueSurface(): RailPlaqueSurface {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
-  canvas.height = 180;
-  const ctx = canvas.getContext('2d')!;
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-
-  const mat = new THREE.SpriteMaterial({
-    map: texture,
-    transparent: true,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(scaleX, scaleY, 1);
-  sprite.renderOrder = 20;
-
-  const surface: LabelSpriteSurface = { sprite, canvas, ctx, texture };
-  updateFloatingLabel(surface, title, subtitle, accentColor);
-  return surface;
-}
-
-export function updateFloatingLabel(
-  surface: LabelSpriteSurface,
-  title: string,
-  subtitle: string,
-  accentColor: string,
-): void {
-  const { ctx, canvas, texture } = surface;
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-
-  // Dark glass pill background
-  ctx.fillStyle = 'rgba(7, 10, 16, 0.86)';
-  ctx.beginPath();
-  ctx.roundRect(14, 14, w - 28, h - 28, 22);
-  ctx.fill();
-
-  ctx.strokeStyle = accentColor;
-  ctx.lineWidth = 6;
-  ctx.beginPath();
-  ctx.roundRect(14, 14, w - 28, h - 28, 22);
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = accentColor;
-  ctx.font = 'bold 46px "Courier New", monospace';
-  ctx.fillText(title, w / 2, subtitle ? h * 0.4 : h * 0.52);
-
-  if (subtitle) {
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = 'bold 26px "Courier New", monospace';
-    ctx.fillText(subtitle, w / 2, h * 0.72);
-  }
-
-  texture.needsUpdate = true;
-}
-
-export interface BotMonitorSurface {
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  texture: THREE.CanvasTexture;
-}
-
-export function createBotMonitorSurface(): BotMonitorSurface {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 320;
+  canvas.height = 176;
   const ctx = canvas.getContext('2d')!;
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return { canvas, ctx, texture };
 }
 
-export function renderBotMonitor(
-  surface: BotMonitorSurface,
+export function renderRailPlaque(
+  surface: RailPlaqueSurface,
   player: PlayerState,
   isActiveTurn: boolean,
   isTurretController: boolean,
   isTargetable: boolean,
   isHovered: boolean,
-  timeSec: number,
 ): void {
   const { ctx, canvas, texture } = surface;
   const w = canvas.width;
   const h = canvas.height;
 
-  ctx.fillStyle = player.eliminated ? '#120608' : '#050b10';
+  // Gritty brushed dark iron recessed readout panel
+  ctx.fillStyle = player.eliminated ? '#140808' : '#0b0d11';
   ctx.fillRect(0, 0, w, h);
 
-  const borderColor = player.eliminated
-    ? '#7f1d1d'
+  const border = player.eliminated
+    ? '#5c1414'
     : isHovered && isTargetable
-      ? '#ff2e4c'
+      ? '#ef4444'
       : isTargetable
-        ? '#f97316'
+        ? '#d97706'
         : isTurretController
           ? '#d4af37'
           : isActiveTurn
             ? '#38bdf8'
-            : '#1e3a4c';
+            : '#2d333d';
 
-  ctx.strokeStyle = borderColor;
-  ctx.lineWidth = isActiveTurn || isHovered || isTurretController ? 12 : 6;
-  ctx.strokeRect(6, 6, w - 12, h - 12);
+  ctx.strokeStyle = border;
+  ctx.lineWidth = isActiveTurn || isTargetable || isTurretController ? 10 : 5;
+  ctx.strokeRect(5, 5, w - 10, h - 10);
 
-  ctx.fillStyle = player.eliminated ? '#ef4444' : player.accentColor;
-  ctx.font = 'bold 28px "Courier New", monospace';
+  // Corner steel rivets
+  ctx.fillStyle = '#475569';
+  for (const [rx, ry] of [
+    [18, 18],
+    [w - 18, 18],
+    [18, h - 18],
+    [w - 18, h - 18],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(rx, ry, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Name
+  ctx.fillStyle = player.eliminated ? '#991b1b' : '#d6d3cd';
+  ctx.font = 'bold 26px "Courier New", monospace';
   ctx.textAlign = 'left';
-  ctx.fillText(player.name.slice(0, 20), 26, 48);
+  ctx.fillText(player.name.slice(0, 18), 32, 46);
 
-  const statusText = player.eliminated
-    ? 'FLATLINED'
+  // Status right
+  const status = player.eliminated
+    ? 'DEAD'
     : isTurretController
-      ? 'GUN CONTROL'
+      ? 'TURRET'
       : player.busted
-        ? 'BUSTED'
+        ? 'BUST'
         : player.stood
-          ? 'STOOD'
+          ? 'HOLD'
           : isActiveTurn
-            ? 'ACTING...'
-            : player.handcuffed
-              ? 'CUFFED'
-              : 'READY';
+            ? 'TURN'
+            : '';
+  ctx.textAlign = 'right';
   ctx.fillStyle =
     player.eliminated || player.busted
       ? '#ef4444'
@@ -372,83 +501,66 @@ export function renderBotMonitor(
         ? '#facc15'
         : isActiveTurn
           ? '#38bdf8'
-          : player.stood
-            ? '#22c55e'
-            : '#94a3b8';
-  ctx.font = 'bold 20px "Courier New", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(statusText, w - 26, 48);
+          : '#84cc16';
+  ctx.font = 'bold 24px "Courier New", monospace';
+  ctx.fillText(status, w - 32, 46);
 
+  // Nixie-Amber Score Readout
   const score = calculateHandScore(player.cards);
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = 'bold 54px "Courier New", monospace';
-  ctx.fillText(player.eliminated ? 'XX' : `${score.total}`, 26, 130);
+  ctx.fillStyle = player.eliminated ? '#5c1414' : player.busted ? '#ef4444' : '#f59e0b';
+  ctx.font = 'bold 62px "Courier New", monospace';
+  ctx.fillText(player.eliminated ? 'XX' : `${score.total}`, 32, 128);
 
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '18px "Courier New", monospace';
-  ctx.fillText(
-    score.hasJoker ? 'WILD JOKER' : score.isBlackjack ? 'BLACKJACK' : score.isSoft ? 'SOFT HAND' : 'HAND PTS',
-    26,
-    156,
-  );
-
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '18px "Courier New", monospace';
-  ctx.fillText(`HP ${player.hp}/${player.maxHp}`, w - 26, 98);
-
+  // Physical LED HP Bars
   for (let i = 0; i < player.maxHp; i += 1) {
     const filled = i < player.hp && !player.eliminated;
-    const pipX = w - 26 - (player.maxHp - i) * 34 + 8;
-    ctx.fillStyle = filled ? (player.panic ? '#ef4444' : '#22c55e') : '#1f2937';
-    ctx.fillRect(pipX, 110, 26, 22);
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(pipX, 110, 26, 22);
+    const pipX = w - 32 - (player.maxHp - i) * 44 + 8;
+    ctx.fillStyle = filled ? (player.hp <= 1 ? '#dc2626' : '#22c55e') : '#1c2026';
+    ctx.fillRect(pipX, 88, 34, 34);
+    ctx.strokeStyle = '#3f4752';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(pipX, 88, 34, 34);
   }
 
-  const flags: string[] = [];
-  if (player.armor) flags.push('🛡 ARMOR');
-  if (player.reverseMagnet) flags.push('🧲 UNO-REV');
-  if (player.sawed) flags.push('🪚 2X');
-  if (player.handcuffed) flags.push('⛓ CUFFED');
-  if (flags.length > 0) {
+  // Active status tags
+  const tags: string[] = [];
+  if (player.armor) tags.push('ARMOR');
+  if (player.reverseMagnet) tags.push('UNO-MAG');
+  if (player.sawed) tags.push('2X');
+  if (player.handcuffed) tags.push('CUFFED');
+  if (isTargetable) tags.unshift('[TAP TO FIRE]');
+  if (tags.length > 0) {
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#f59e0b';
+    ctx.fillStyle = isTargetable ? '#ef4444' : '#cbd5e1';
     ctx.font = 'bold 18px "Courier New", monospace';
-    ctx.fillText(flags.join(' '), 26, 194);
-  }
-
-  // ECG Waveform
-  ctx.strokeStyle = player.eliminated ? '#7f1d1d' : player.panic ? '#ef4444' : '#22c55e';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  const baseY = 264;
-  const freq = player.panic ? 6.8 : 3.2;
-  for (let x = 22; x < w - 22; x += 4) {
-    let y = baseY;
-    if (!player.eliminated) {
-      const phase = (x * 0.045 + timeSec * freq) % (Math.PI * 2);
-      if (phase > 1.2 && phase < 1.55) {
-        y = baseY - 36 * Math.sin(((phase - 1.2) / 0.35) * Math.PI);
-      } else if (phase >= 1.55 && phase < 1.8) {
-        y = baseY + 18 * Math.sin(((phase - 1.55) / 0.25) * Math.PI);
-      }
-    }
-    if (x === 22) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.stroke();
-
-  if (isTargetable) {
-    ctx.fillStyle = isHovered ? 'rgba(239, 68, 68, 0.94)' : 'rgba(249, 115, 22, 0.88)';
-    ctx.fillRect(24, 206, w - 48, 32);
-    ctx.fillStyle = '#09090b';
-    ctx.font = 'bold 20px "Courier New", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(isHovered ? '[ TAP TO LOCK & FIRE ]' : 'TAP TO TARGET', w / 2, 228);
+    ctx.fillText(tags.join(' · '), 140, 152);
   }
 
   texture.needsUpdate = true;
+}
+
+export function createMicroTagSprite(text: string, color: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 72;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(10, 12, 15, 0.85)';
+  ctx.fillRect(4, 4, 248, 64);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 248, 64);
+  ctx.fillStyle = color;
+  ctx.font = 'bold 30px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 128, 38);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.46, 0.13, 1);
+  sprite.renderOrder = 15;
+  return sprite;
 }

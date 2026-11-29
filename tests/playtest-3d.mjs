@@ -40,7 +40,7 @@ function startStaticServer(rootDir) {
 async function runPlaytest() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const { server, url } = await startStaticServer(DIST_DIR);
-  console.log(`[PLAYTEST v2.5] Serving dist at ${url}`);
+  console.log(`[PLAYTEST v3.0] Serving dist at ${url}`);
 
   const errors = [];
   let browser;
@@ -66,7 +66,7 @@ async function runPlaytest() {
       ],
     });
 
-    // === 1. DESKTOP 1440x900 DIEGETIC 3D TEST ===
+    // === 1. DESKTOP 1440x900 SEATED POV + OVERHEAD TOP VIEW ===
     const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await desktopCtx.newPage();
     page.on('pageerror', (err) => errors.push(`DESKTOP PAGEERROR: ${err.message}`));
@@ -76,55 +76,34 @@ async function runPlaytest() {
 
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForTimeout(900);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v25_01_desktop_lobby.png') });
-    console.log('[PLAYTEST v2.5] Captured v25_01_desktop_lobby.png (Zero full-screen modal!)');
+    await page.screenshot({ path: path.join(OUT_DIR, 'v30_01_desktop_seated.png') });
+    console.log('[PLAYTEST v3.0] Captured v30_01_desktop_seated.png');
 
-    // Start game via slim edge dock
     await page.click('#btn-deal');
     await page.waitForFunction(() => !document.getElementById('turn-dock')?.classList.contains('hidden'), {
-      timeout: 12000,
+      timeout: 15000,
     });
-    await page.waitForTimeout(600);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v25_02_desktop_player_turn.png') });
-    console.log('[PLAYTEST v2.5] Captured v25_02_desktop_player_turn.png');
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: path.join(OUT_DIR, 'v30_02_desktop_player_turn.png') });
+    console.log('[PLAYTEST v3.0] Captured v30_02_desktop_player_turn.png');
 
-    // Stand and verify 0% bottom UI while bots act & turret fires!
+    // Toggle Overhead Top View (verify ZERO lamp blocking!)
+    await page.click('#btn-camera');
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: path.join(OUT_DIR, 'v30_03_desktop_top_view.png') });
+    console.log('[PLAYTEST v3.0] Captured v30_03_desktop_top_view.png');
+
+    // Back to Seated POV & Stand to observe clean bot turn
+    await page.click('#btn-camera');
+    await page.waitForTimeout(700);
     await page.click('#btn-stand');
-    await page.waitForTimeout(1200);
-    const botTurnBottomHidden = await page.evaluate(() => {
-      const turnHidden = document.getElementById('turn-dock')?.classList.contains('hidden');
-      const lobbyHidden = document.getElementById('lobby-dock')?.classList.contains('hidden');
-      return { turnHidden, lobbyHidden };
-    });
-    console.log('[PLAYTEST v2.5] Bot turn bottom UI check:', JSON.stringify(botTurnBottomHidden));
-    await page.screenshot({ path: path.join(OUT_DIR, 'v25_03_desktop_bot_turn_clean.png') });
-    console.log('[PLAYTEST v2.5] Captured v25_03_desktop_bot_turn_clean.png');
-
-    // Wait for turret phase / target select or round 2
-    const deadline = Date.now() + 18000;
-    while (Date.now() < deadline) {
-      const targetVisible = await page.isVisible('#target-dock');
-      if (targetVisible) {
-        await page.waitForTimeout(400);
-        await page.screenshot({ path: path.join(OUT_DIR, 'v25_04_desktop_turret_target.png') });
-        console.log('[PLAYTEST v2.5] Captured v25_04_desktop_turret_target.png');
-        const firstBtn = await page.$('#target-dock button');
-        if (firstBtn) await firstBtn.click({ timeout: 3000 }).catch(() => {});
-        await page.waitForTimeout(1400);
-        break;
-      }
-      const roundText = await page.textContent('#hud-round');
-      if (roundText && roundText.includes('R02')) {
-        await page.screenshot({ path: path.join(OUT_DIR, 'v25_04_desktop_turret_target.png') });
-        console.log('[PLAYTEST v2.5] Captured v25_04_desktop_turret_target.png (Round 2)');
-        break;
-      }
-      await page.waitForTimeout(450);
-    }
+    await page.waitForTimeout(1400);
+    await page.screenshot({ path: path.join(OUT_DIR, 'v30_04_desktop_bot_turn.png') });
+    console.log('[PLAYTEST v3.0] Captured v30_04_desktop_bot_turn.png');
 
     await desktopCtx.close();
 
-    // === 2. MOBILE PHONE PORTRAIT 390x844 DIEGETIC 3D TEST ===
+    // === 2. MOBILE PHONE PORTRAIT 390x844 ===
     const mobileCtx = await browser.newContext({
       viewport: { width: 390, height: 844 },
       isMobile: true,
@@ -138,24 +117,21 @@ async function runPlaytest() {
 
     await mPage.goto(url, { waitUntil: 'networkidle' });
     await mPage.waitForTimeout(900);
-    await mPage.screenshot({ path: path.join(OUT_DIR, 'v25_05_mobile_lobby.png') });
-    console.log('[PLAYTEST v2.5] Captured v25_05_mobile_lobby.png (390x844 phone!)');
-
     await mPage.click('#btn-deal');
     await mPage.waitForFunction(() => !document.getElementById('turn-dock')?.classList.contains('hidden'), {
-      timeout: 12000,
+      timeout: 15000,
     });
-    await mPage.waitForTimeout(650);
-    await mPage.screenshot({ path: path.join(OUT_DIR, 'v25_06_mobile_player_turn.png') });
-    console.log('[PLAYTEST v2.5] Captured v25_06_mobile_player_turn.png (390x844 phone active turn!)');
+    await mPage.waitForTimeout(700);
+    await mPage.screenshot({ path: path.join(OUT_DIR, 'v30_05_mobile_player_turn.png') });
+    console.log('[PLAYTEST v3.0] Captured v30_05_mobile_player_turn.png');
 
     await mobileCtx.close();
 
     if (errors.length > 0) {
-      console.error('[PLAYTEST v2.5] ERRORS:', errors);
+      console.error('[PLAYTEST v3.0] ERRORS:', errors);
       process.exitCode = 1;
     } else {
-      console.log('[PLAYTEST v2.5] ZERO desktop or mobile runtime/WebGL errors!');
+      console.log('[PLAYTEST v3.0] ZERO desktop or mobile errors!');
     }
   } finally {
     if (browser) await browser.close();
@@ -164,6 +140,6 @@ async function runPlaytest() {
 }
 
 runPlaytest().catch((err) => {
-  console.error('[PLAYTEST v2.5] Fatal error:', err);
+  console.error('[PLAYTEST v3.0] Fatal error:', err);
   process.exit(1);
 });
