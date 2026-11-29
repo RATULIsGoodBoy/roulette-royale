@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BLACK ROOM</title>
+    <script type="module" crossorigin src="./assets/index-C36AsIAM.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CuxneUOX.css">
+  </head>
+  <body>
+    <!-- 100% Full-Viewport 3D WebGL World -->
+    <div id="canvas-stage" aria-label="BLACK ROOM 3D Table"></div>
+
+    <!-- Subtle Buckshot Center Reticle Dot -->
+    <div id="reticle-dot" aria-hidden="true"></div>
+
+    <!-- Diegetic Bottom Whisper Line (only shows hovered 3D object or active cue) -->
+    <div id="diegetic-prompt" aria-live="polite"></div>
+
+    <!-- Minimal Faded Key Legend in Bottom-Right Corner -->
+    <div id="key-legend" aria-hidden="true">
+      [H] HIT · [S] STAND · [1-4] ITEM · [C] CAM · [M] AUDIO
+    </div>
+
+    <!-- Minimal Terminal Settlement Trigger (only visible on Game Over) -->
+    <button id="btn-restart" class="restart-trigger hidden" type="button">
+      [ CLICK OR PRESS R TO RE-ENTER THE ROOM ]
+    </button>
+
+  </body>
+</html>
