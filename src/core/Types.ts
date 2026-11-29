@@ -1,7 +1,7 @@
 export type ShellType = 'LIVE' | 'BLANK';
 
-export type Suit = 'S' | 'H' | 'D' | 'C';
-export type Rank = 'A' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | 'J' | 'Q' | 'K';
+export type Suit = 'S' | 'H' | 'D' | 'C' | 'J';
+export type Rank = 'A' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | 'J' | 'Q' | 'K' | 'JOKER';
 
 export interface Card {
   rank: Rank;
@@ -15,8 +15,10 @@ export type ItemId =
   | 'BEER'
   | 'HANDCUFFS'
   | 'KEVLAR'
-  | 'CYLINDER_SPIN'
-  | 'BURNER_PHONE';
+  | 'REVERSE_MAGNET'
+  | 'FAKE_PAINT'
+  | 'RIGGED_DICE'
+  | 'PANIC_BUTTON';
 
 export interface ItemMeta {
   id: ItemId;
@@ -31,68 +33,84 @@ export interface ItemMeta {
 export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
   MAGNIFIER: {
     id: 'MAGNIFIER',
-    name: 'Magnifier Loupe',
-    shortCode: 'MAG',
-    description: 'Secretly inspect the current chamber (LIVE or BLANK).',
+    name: 'Spy Loupe',
+    shortCode: 'PEEK',
+    description: 'Peek inside the center turret chamber (LIVE or BLANK).',
     icon: '🔍',
     color: '#38bdf8',
   },
   INVERTER: {
     id: 'INVERTER',
-    name: 'Polarity Inverter',
-    shortCode: 'INV',
-    description: 'Flip the current chamber polarity (LIVE ↔ BLANK).',
+    name: 'Polarity Zap',
+    shortCode: 'FLIP',
+    description: 'Flip the current turret chamber (LIVE ↔ BLANK).',
     icon: '⚡',
     color: '#a855f7',
   },
   SAW: {
     id: 'SAW',
-    name: 'Bone Saw',
-    shortCode: 'SAW',
-    description: 'Saw off the barrel: next LIVE shot deals 2 HP damage.',
+    name: 'Overcharge Saw',
+    shortCode: '2X',
+    description: 'Overcharge the turret barrel: next LIVE shot deals +1 extra HP damage.',
     icon: '🪚',
     color: '#f97316',
   },
   BEER: {
     id: 'BEER',
-    name: 'Amber Beer',
-    shortCode: 'BER',
-    description: 'Rack and eject the current shell safely onto the felt.',
+    name: 'Ejector Brew',
+    shortCode: 'EJECT',
+    description: 'Force the turret to rack & spit out the current shell onto the felt.',
     icon: '🍺',
     color: '#eab308',
   },
   HANDCUFFS: {
     id: 'HANDCUFFS',
-    name: 'Steel Handcuffs',
-    shortCode: 'CUF',
-    description: 'Lock an opponent’s wrists so they skip their next turn or shot.',
+    name: 'Shock Cuffs',
+    shortCode: 'CUFF',
+    description: 'Lock an opponent’s wrists so they skip their card draw turn.',
     icon: '⛓',
     color: '#94a3b8',
     requiresTarget: true,
   },
   KEVLAR: {
     id: 'KEVLAR',
-    name: 'Kevlar Plate',
-    shortCode: 'KEV',
-    description: 'Absorb 1 HP damage from the next LIVE round that hits you.',
+    name: 'Riot Plate',
+    shortCode: 'ARMOR',
+    description: 'Block 1 damage from the next LIVE round that hits you.',
     icon: '🛡',
     color: '#22c55e',
   },
-  CYLINDER_SPIN: {
-    id: 'CYLINDER_SPIN',
-    name: 'Cylinder Spinner',
-    shortCode: 'SPN',
-    description: 'Re-shuffle all remaining shells inside the revolver cylinder.',
-    icon: '🌀',
-    color: '#06b6d4',
+  REVERSE_MAGNET: {
+    id: 'REVERSE_MAGNET',
+    name: 'Uno-Reverse Magnet',
+    shortCode: 'UNO',
+    description: 'Next time someone aims the turret at you, it spins 180° back at THEM!',
+    icon: '🧲',
+    color: '#f43f5e',
   },
-  BURNER_PHONE: {
-    id: 'BURNER_PHONE',
-    name: 'Burner Phone',
-    shortCode: 'PHN',
-    description: 'Intercept the Dealer’s feed: reveal a future chamber or top shoe card.',
-    icon: '📱',
+  FAKE_PAINT: {
+    id: 'FAKE_PAINT',
+    name: 'Fake Blank Paint',
+    shortCode: 'PAINT',
+    description: 'Disguise the current shell so bots misread LIVE as BLANK (or vice versa)!',
+    icon: '🎨',
     color: '#ec4899',
+  },
+  RIGGED_DICE: {
+    id: 'RIGGED_DICE',
+    name: 'Loaded Fate Dice',
+    shortCode: 'DICE',
+    description: 'Roll fate: 70% boost your hand to 20 or heal +1 HP; 30% wild turret spin!',
+    icon: '🎲',
+    color: '#14b8a6',
+  },
+  PANIC_BUTTON: {
+    id: 'PANIC_BUTTON',
+    name: 'Chaos Panic Button',
+    shortCode: 'CHAOS',
+    description: 'Slam the red button: turret spins wildly and fires 1 chamber at a random foe!',
+    icon: '🚨',
+    color: '#ef4444',
   },
 };
 
@@ -103,9 +121,58 @@ export const ALL_ITEM_IDS: ItemId[] = [
   'BEER',
   'HANDCUFFS',
   'KEVLAR',
-  'CYLINDER_SPIN',
-  'BURNER_PHONE',
+  'REVERSE_MAGNET',
+  'FAKE_PAINT',
+  'RIGGED_DICE',
+  'PANIC_BUTTON',
 ];
+
+export type RoundModifierId =
+  | 'STANDARD'
+  | 'DOUBLE_BARREL'
+  | 'RICOCHET'
+  | 'JOKER_FEVER'
+  | 'HIGH_VOLTAGE';
+
+export interface RoundModifierMeta {
+  id: RoundModifierId;
+  name: string;
+  shortDesc: string;
+  color: string;
+}
+
+export const ROUND_MODIFIERS: Record<RoundModifierId, RoundModifierMeta> = {
+  STANDARD: {
+    id: 'STANDARD',
+    name: 'STANDARD PROTOCOL',
+    shortDesc: 'Closest to 21 controls the turret. Shoot yourself on BLANK for an Extra Shot!',
+    color: '#d4af37',
+  },
+  DOUBLE_BARREL: {
+    id: 'DOUBLE_BARREL',
+    name: 'DOUBLE BARREL OVERDRIVE',
+    shortDesc: 'All LIVE turret shots deal +1 bonus damage this round!',
+    color: '#ef4444',
+  },
+  RICOCHET: {
+    id: 'RICOCHET',
+    name: 'RICOCHET CHAMBER',
+    shortDesc: 'LIVE shots have a 35% chance to ricochet 1 spark damage to a random neighbor!',
+    color: '#f97316',
+  },
+  JOKER_FEVER: {
+    id: 'JOKER_FEVER',
+    name: 'JOKER FEVER',
+    shortDesc: 'Extra Mystery Jokers in the shoe + 1 extra chaotic item for everyone!',
+    color: '#a855f7',
+  },
+  HIGH_VOLTAGE: {
+    id: 'HIGH_VOLTAGE',
+    name: 'HIGH VOLTAGE CHAOS',
+    shortDesc: 'Self-Shot BLANK grants +2 damage overdrive on your Extra Shot!',
+    color: '#38bdf8',
+  },
+};
 
 export type BotArchetype = 'AGGRESSIVE' | 'TACTICAL' | 'CAUTIOUS' | 'HIGH_ROLLER';
 
@@ -113,16 +180,11 @@ export type GamePhase =
   | 'LOBBY'
   | 'SHELL_LOAD'
   | 'PLAYER_TURN'
-  | 'BLIND_FIRE'
-  | 'SHOWDOWN'
+  | 'BUST_ROULETTE'
+  | 'TURRET_CONTROL'
   | 'TARGET_SELECT'
   | 'ROUND_END'
   | 'GAME_OVER';
-
-export interface FutureShellIntel {
-  positionOneBased: number;
-  shell: ShellType;
-}
 
 export interface PlayerState {
   id: string;
@@ -142,45 +204,39 @@ export interface PlayerState {
   handcuffed: boolean;
   armor: boolean;
   sawed: boolean;
+  reverseMagnet: boolean;
   panic: boolean;
   tilt: boolean;
   knownCurrentShell: ShellType | null;
-  knownFutureShell: FutureShellIntel | null;
-  knownNextCard: Card | null;
-}
-
-export interface ShowdownStep {
-  shooterId: string;
-  kind: 'ATTACK' | 'SELF_SHOT' | 'SUDDEN_DEATH';
-  tieOpponentId?: string;
 }
 
 export interface GameConfig {
   playerName: string;
   totalPlayers: number;
   startingHp: number;
-  startingDebt: number;
 }
 
 export interface HandScore {
   total: number;
   isSoft: boolean;
   isBlackjack: boolean;
+  hasJoker: boolean;
 }
 
 export interface GameStateDTO {
   version: number;
   round: number;
-  debt: number;
-  startingDebt: number;
+  modifier: RoundModifierId;
   phase: GamePhase;
   currentTurnIndex: number;
   shells: ShellType[];
   initialShellBatch: ShellType[];
+  shellDisguised: boolean;
   players: PlayerState[];
-  showdownQueue: ShowdownStep[];
-  activeShowdownStep: ShowdownStep | null;
-  pendingTargetPurpose: 'SHOWDOWN_ATTACK' | 'HANDCUFFS' | null;
+  turretControllerId: string | null;
+  turretBonusDamage: number;
+  turretSelfShotUsedThisRound: boolean;
+  pendingTargetPurpose: 'TURRET_FIRE' | 'HANDCUFFS' | null;
   pendingItemIndex: number | null;
 }
 
@@ -188,23 +244,24 @@ export interface CareerStats {
   gamesPlayed: number;
   victories: number;
   roundsSurvived: number;
-  totalDebtCleared: number;
-  liveShotsSurvived: number;
-  bestDebtRemaining: number | null;
+  eliminationsScored: number;
+  selfShotGamblesWon: number;
 }
+
+export type BotReactionMood = 'calm' | 'panic' | 'taunt' | 'cower' | 'celebrate' | 'hit' | 'dead';
 
 export interface GameEventMap {
   GAME_INITIALIZED: { state: GameStateDTO };
   GAME_RESTORED: { state: GameStateDTO };
-  ROUND_STARTED: { round: number; debt: number; state: GameStateDTO };
+  ROUND_STARTED: { round: number; modifier: RoundModifierMeta; state: GameStateDTO };
   SHELL_BATCH_REVEALED: { batch: ShellType[]; liveCount: number; blankCount: number; isReload: boolean };
   CHAMBER_AUTO_RELOAD: { batch: ShellType[]; liveCount: number; blankCount: number };
   TURN_STARTED: { player: PlayerState; state: GameStateDTO };
   CARD_DEALT: { playerId: string; card: Card; handScore: HandScore; isInitial: boolean };
-  PERFECT_21: { playerId: string; debtShaved: number };
+  JOKER_DRAWN: { playerId: string; bonusItem: ItemId | null };
+  PERFECT_21: { playerId: string };
   PLAYER_STOOD: { playerId: string; score: number };
-  PLAYER_BUSTED: { playerId: string; score: number; damageTaken: number; survivingForBlindFire: boolean };
-  BLIND_FIRE_PROMPT: { player: PlayerState };
+  PLAYER_BUSTED: { playerId: string; score: number };
   ITEM_USED: {
     playerId: string;
     itemId: ItemId;
@@ -212,17 +269,18 @@ export interface GameEventMap {
     detail: string;
     revealedShell?: ShellType;
     ejectedShell?: ShellType;
-    futureIntel?: FutureShellIntel;
-    nextCard?: Card;
+    diceRoll?: number;
   };
-  SHOWDOWN_STARTED: { ranking: { playerId: string; score: number }[]; queueLength: number };
+  TURRET_WINNER_CROWNED: { winnerId: string; score: number; isTieBreak: boolean };
   TARGET_SELECT_REQUIRED: {
     shooterId: string;
-    purpose: 'SHOWDOWN_ATTACK' | 'HANDCUFFS';
+    purpose: 'TURRET_FIRE' | 'HANDCUFFS';
     validTargetIds: string[];
+    canShootSelf: boolean;
   };
-  SHOWDOWN_BOT_STEP: { step: ShowdownStep; shooter: PlayerState };
+  TURRET_BOT_DECISION: { controllerId: string; canShootSelf: boolean };
   REVOLVER_AIMING: { shooterId: string; targetId: string; isSelfShot: boolean };
+  REVERSE_MAGNET_TRIGGERED: { victimId: string; reflectedTargetId: string };
   REVOLVER_FIRED: {
     shooterId: string;
     targetId: string;
@@ -230,15 +288,15 @@ export interface GameEventMap {
     damage: number;
     armorBlocked: boolean;
     sawedBonus: boolean;
+    ricochetVictimId?: string;
     targetHpAfter: number;
     eliminated: boolean;
     isSelfShot: boolean;
   };
-  SELF_SHOT_SURVIVED_BONUS: { playerId: string; bonusItem: ItemId | null; debtBonus: number };
-  SUDDEN_DEATH_DUEL: { playerAId: string; playerBId: string; shellA: ShellType; shellB: ShellType; summary: string };
-  ROUND_ENDED: { round: number; debtReduction: number; newDebt: number };
-  GAME_OVER: { victory: boolean; reason: string; finalDebt: number; roundsSurvived: number; winnerName: string };
-  BOT_DIALOGUE: { playerId: string; seatIndex: number; text: string; mood: 'calm' | 'panic' | 'taunt' | 'dead' };
+  SELF_SHOT_EXTRA_TURN: { playerId: string; bonusItem: ItemId | null; bonusDamage: number };
+  ROUND_ENDED: { round: number; survivorsCount: number };
+  GAME_OVER: { victory: boolean; reason: string; roundsSurvived: number; winnerName: string };
+  BOT_DIALOGUE: { playerId: string; seatIndex: number; text: string; mood: BotReactionMood };
   STATE_UPDATED: { state: GameStateDTO };
   LOG_MESSAGE: { text: string; tone: 'info' | 'danger' | 'accent' | 'success' | 'warn' };
 }

@@ -1,15 +1,14 @@
 import type { CareerStats, GameStateDTO } from './Types.ts';
 
-const SAVE_KEY = 'blackRoomV2_save';
-const CAREER_KEY = 'blackRoomV2_career';
+const SAVE_KEY = 'blackRoomV25_save';
+const CAREER_KEY = 'blackRoomV25_career';
 
 const DEFAULT_CAREER: CareerStats = {
   gamesPlayed: 0,
   victories: 0,
   roundsSurvived: 0,
-  totalDebtCleared: 0,
-  liveShotsSurvived: 0,
-  bestDebtRemaining: null,
+  eliminationsScored: 0,
+  selfShotGamblesWon: 0,
 };
 
 function getStorage(): Storage | null {
@@ -42,7 +41,7 @@ export class Persistence {
       const raw = storage.getItem(SAVE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as GameStateDTO;
-      if (!parsed || parsed.version !== 2 || !Array.isArray(parsed.players) || parsed.players.length < 2) {
+      if (!parsed || parsed.version !== 3 || !Array.isArray(parsed.players) || parsed.players.length < 2) {
         return null;
       }
       return parsed;

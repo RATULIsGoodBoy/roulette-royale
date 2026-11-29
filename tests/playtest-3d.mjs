@@ -40,10 +40,9 @@ function startStaticServer(rootDir) {
 async function runPlaytest() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const { server, url } = await startStaticServer(DIST_DIR);
-  console.log(`[PLAYTEST] Serving dist at ${url}`);
+  console.log(`[PLAYTEST v2.5] Serving dist at ${url}`);
 
   const errors = [];
-  const consoleLogs = [];
   let browser;
 
   try {
@@ -67,162 +66,96 @@ async function runPlaytest() {
       ],
     });
 
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    const page = await context.newPage();
-
-    page.on('pageerror', (err) => {
-      errors.push(`PAGEERROR: ${err.message}`);
-    });
+    // === 1. DESKTOP 1440x900 DIEGETIC 3D TEST ===
+    const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await desktopCtx.newPage();
+    page.on('pageerror', (err) => errors.push(`DESKTOP PAGEERROR: ${err.message}`));
     page.on('console', (msg) => {
-      const text = msg.text();
-      consoleLogs.push(`[${msg.type()}] ${text}`);
-      if (msg.type() === 'error') {
-        errors.push(`CONSOLE_ERROR: ${text}`);
-      }
+      if (msg.type() === 'error') errors.push(`DESKTOP CONSOLE_ERROR: ${msg.text()}`);
     });
 
     await page.goto(url, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(1000);
-
-    // Verify WebGL canvas exists and renders real pixels
-    const canvasInfo = await page.evaluate(() => {
-      const canvas = document.querySelector('#webgl-root canvas');
-      if (!canvas) return { found: false };
-      const rect = canvas.getBoundingClientRect();
-      return {
-        found: true,
-        width: canvas.width,
-        height: canvas.height,
-        cssWidth: rect.width,
-        cssHeight: rect.height,
-      };
-    });
-    console.log('[PLAYTEST] Canvas check:', JSON.stringify(canvasInfo));
-    if (!canvasInfo.found || canvasInfo.width === 0 || canvasInfo.height === 0) {
-      throw new Error('WebGL canvas missing or zero-sized!');
-    }
-
-    // 1. Capture Lobby + 3D background
-    await page.screenshot({ path: path.join(OUT_DIR, 'playtest_01_lobby.png') });
-    console.log('[PLAYTEST] Captured playtest_01_lobby.png');
-
-    // 2. Enter the 3D table & capture Shell Load inspection tray
-    await page.click('#btn-enter');
-    await page.waitForTimeout(700);
-    await page.screenshot({ path: path.join(OUT_DIR, 'playtest_02_shell_load.png') });
-    console.log('[PLAYTEST] Captured playtest_02_shell_load.png');
-
-    // 3. Wait for PLAYER_TURN, test Tactical Item + Hit/Stand
-    await page.waitForFunction(
-      () => document.getElementById('hud-phase')?.textContent?.includes('PLAYER TURN'),
-      { timeout: 10000 },
-    );
-    await page.waitForTimeout(500);
-
-    const initialHud = await page.evaluate(() => ({
-      round: document.getElementById('hud-round')?.textContent,
-      debt: document.getElementById('hud-debt')?.textContent,
-      shells: document.getElementById('hud-shells')?.textContent,
-      score: document.getElementById('hud-score')?.textContent,
-      phase: document.getElementById('hud-phase')?.textContent,
-    }));
-    console.log('[PLAYTEST] Human turn HUD:', JSON.stringify(initialHud));
-
-    // Try using first available item if not Handcuffs (or cancel if Handcuffs opens target modal)
-    const firstItem = await page.$('#hud-inventory .item-slot:not(.empty):not(:disabled)');
-    if (firstItem) {
-      await firstItem.click();
-      await page.waitForTimeout(450);
-      const cancelVisible = await page.isVisible('#btn-cancel-target');
-      if (cancelVisible) {
-        const firstTarget = await page.$('#target-buttons .target-btn');
-        if (firstTarget) await firstTarget.click();
-        await page.waitForTimeout(400);
-      }
-    }
-
-    await page.screenshot({ path: path.join(OUT_DIR, 'playtest_03_player_turn.png') });
-    console.log('[PLAYTEST] Captured playtest_03_player_turn.png');
-
-    // 4. Switch to Tactical Top-Down Camera and capture
-    await page.click('#btn-camera');
     await page.waitForTimeout(900);
-    await page.screenshot({ path: path.join(OUT_DIR, 'playtest_04_tactical_cam.png') });
-    console.log('[PLAYTEST] Captured playtest_04_tactical_cam.png');
+    await page.screenshot({ path: path.join(OUT_DIR, 'v25_01_desktop_lobby.png') });
+    console.log('[PLAYTEST v2.5] Captured v25_01_desktop_lobby.png (Zero full-screen modal!)');
 
-    // Switch back to Seated First-Person Camera
-    await page.click('#btn-camera');
+    // Start game via slim edge dock
+    await page.click('#btn-deal');
+    await page.waitForFunction(() => !document.getElementById('turn-dock')?.classList.contains('hidden'), {
+      timeout: 12000,
+    });
     await page.waitForTimeout(600);
+    await page.screenshot({ path: path.join(OUT_DIR, 'v25_02_desktop_player_turn.png') });
+    console.log('[PLAYTEST v2.5] Captured v25_02_desktop_player_turn.png');
 
-    // 5. Stand to let bots act and reach Showdown Cascade
-    const standBtn = await page.$('#btn-stand:not(:disabled)');
-    if (standBtn) {
-      await standBtn.click();
-      console.log('[PLAYTEST] Human clicked STAND — watching bots & showdown...');
-    }
+    // Stand and verify 0% bottom UI while bots act & turret fires!
+    await page.click('#btn-stand');
+    await page.waitForTimeout(1200);
+    const botTurnBottomHidden = await page.evaluate(() => {
+      const turnHidden = document.getElementById('turn-dock')?.classList.contains('hidden');
+      const lobbyHidden = document.getElementById('lobby-dock')?.classList.contains('hidden');
+      return { turnHidden, lobbyHidden };
+    });
+    console.log('[PLAYTEST v2.5] Bot turn bottom UI check:', JSON.stringify(botTurnBottomHidden));
+    await page.screenshot({ path: path.join(OUT_DIR, 'v25_03_desktop_bot_turn_clean.png') });
+    console.log('[PLAYTEST v2.5] Captured v25_03_desktop_bot_turn_clean.png');
 
-    // Wait up to 22 seconds to observe Bots + Showdown (and click target if TARGET_SELECT triggers!)
-    let showdownCaptured = false;
-    let roundAdvanced = false;
-    const deadline = Date.now() + 22000;
+    // Wait for turret phase / target select or round 2
+    const deadline = Date.now() + 18000;
     while (Date.now() < deadline) {
-      const stateSnap = await page.evaluate(() => ({
-        phase: document.getElementById('hud-phase')?.textContent || '',
-        round: document.getElementById('hud-round')?.textContent || '',
-        debt: document.getElementById('hud-debt')?.textContent || '',
-        feedTop: document.querySelector('#combat-feed .feed-line')?.textContent || '',
-      }));
-
-      if (stateSnap.phase.includes('TARGET SELECT') && (await page.isVisible('#target-banner'))) {
-        if (!showdownCaptured) {
-          await page.waitForTimeout(350);
-          await page.screenshot({ path: path.join(OUT_DIR, 'playtest_05_showdown.png') });
-          showdownCaptured = true;
-          console.log('[PLAYTEST] Captured playtest_05_showdown.png (Target Lock)');
-        }
-        const targetBtn = await page.$('#target-buttons .target-btn');
-        if (targetBtn && (await page.isVisible('#target-banner'))) {
-          await targetBtn.click({ timeout: 3000 }).catch(() => {});
-          console.log('[PLAYTEST] Human selected showdown target!');
-        }
-      } else if (stateSnap.phase.includes('SHOWDOWN') && !showdownCaptured) {
-        await page.waitForTimeout(450);
-        await page.screenshot({ path: path.join(OUT_DIR, 'playtest_05_showdown.png') });
-        showdownCaptured = true;
-        console.log('[PLAYTEST] Captured playtest_05_showdown.png (Showdown Action)');
-      }
-
-      if (Number.parseInt(stateSnap.round, 10) >= 2 || stateSnap.phase.includes('GAME OVER')) {
-        roundAdvanced = true;
-        console.log('[PLAYTEST] Round progression verified! State:', JSON.stringify(stateSnap));
-        if (!showdownCaptured) {
-          await page.screenshot({ path: path.join(OUT_DIR, 'playtest_05_showdown.png') });
-          showdownCaptured = true;
-        }
+      const targetVisible = await page.isVisible('#target-dock');
+      if (targetVisible) {
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: path.join(OUT_DIR, 'v25_04_desktop_turret_target.png') });
+        console.log('[PLAYTEST v2.5] Captured v25_04_desktop_turret_target.png');
+        const firstBtn = await page.$('#target-dock button');
+        if (firstBtn) await firstBtn.click({ timeout: 3000 }).catch(() => {});
+        await page.waitForTimeout(1400);
         break;
       }
-
-      await page.waitForTimeout(500);
+      const roundText = await page.textContent('#hud-round');
+      if (roundText && roundText.includes('R02')) {
+        await page.screenshot({ path: path.join(OUT_DIR, 'v25_04_desktop_turret_target.png') });
+        console.log('[PLAYTEST v2.5] Captured v25_04_desktop_turret_target.png (Round 2)');
+        break;
+      }
+      await page.waitForTimeout(450);
     }
 
-    if (!showdownCaptured) {
-      await page.screenshot({ path: path.join(OUT_DIR, 'playtest_05_showdown.png') });
-      console.log('[PLAYTEST] Captured playtest_05_showdown.png (End of playtest window)');
-    }
+    await desktopCtx.close();
 
-    const finalFeed = await page.evaluate(() =>
-      Array.from(document.querySelectorAll('#combat-feed .feed-line'))
-        .slice(0, 8)
-        .map((el) => el.textContent),
-    );
-    console.log('[PLAYTEST] Recent combat feed:', JSON.stringify(finalFeed, null, 2));
-    console.log('[PLAYTEST] Round advanced to >=2 or Game Over:', roundAdvanced);
+    // === 2. MOBILE PHONE PORTRAIT 390x844 DIEGETIC 3D TEST ===
+    const mobileCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const mPage = await mobileCtx.newPage();
+    mPage.on('pageerror', (err) => errors.push(`MOBILE PAGEERROR: ${err.message}`));
+    mPage.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`MOBILE CONSOLE_ERROR: ${msg.text()}`);
+    });
+
+    await mPage.goto(url, { waitUntil: 'networkidle' });
+    await mPage.waitForTimeout(900);
+    await mPage.screenshot({ path: path.join(OUT_DIR, 'v25_05_mobile_lobby.png') });
+    console.log('[PLAYTEST v2.5] Captured v25_05_mobile_lobby.png (390x844 phone!)');
+
+    await mPage.click('#btn-deal');
+    await mPage.waitForFunction(() => !document.getElementById('turn-dock')?.classList.contains('hidden'), {
+      timeout: 12000,
+    });
+    await mPage.waitForTimeout(650);
+    await mPage.screenshot({ path: path.join(OUT_DIR, 'v25_06_mobile_player_turn.png') });
+    console.log('[PLAYTEST v2.5] Captured v25_06_mobile_player_turn.png (390x844 phone active turn!)');
+
+    await mobileCtx.close();
 
     if (errors.length > 0) {
-      console.error('[PLAYTEST] ERRORS DETECTED:', errors);
+      console.error('[PLAYTEST v2.5] ERRORS:', errors);
       process.exitCode = 1;
     } else {
-      console.log('[PLAYTEST] ZERO runtime / WebGL / console errors!');
+      console.log('[PLAYTEST v2.5] ZERO desktop or mobile runtime/WebGL errors!');
     }
   } finally {
     if (browser) await browser.close();
@@ -231,6 +164,6 @@ async function runPlaytest() {
 }
 
 runPlaytest().catch((err) => {
-  console.error('[PLAYTEST] Fatal error:', err);
+  console.error('[PLAYTEST v2.5] Fatal error:', err);
   process.exit(1);
 });

@@ -19,6 +19,9 @@ function bootstrap(): void {
   let hud: HudController | null = null;
 
   const scene3d = new BlackRoomScene3D(root, engine, {
+    onClickDeal: () => {
+      hud?.startMatch();
+    },
     onClickHit: () => {
       audio.resume();
       engine.playerHit('human');

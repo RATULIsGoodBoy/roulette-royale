@@ -4,17 +4,27 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { GameEngine } from '../core/GameEngine.ts';
-import { ITEM_CATALOG, type Card, type GameStateDTO, type ItemId, type PlayerState, type ShellType } from '../core/Types.ts';
+import { calculateHandScore, GameEngine } from '../core/GameEngine.ts';
+import {
+  ITEM_CATALOG,
+  type Card,
+  type GameStateDTO,
+  type ItemId,
+  type PlayerState,
+  type ShellType,
+} from '../core/Types.ts';
 import { CameraDirector, type CameraMode } from './CameraDirector.ts';
 import { CrtPostShader } from './CrtPostShader.ts';
 import {
   createBotMonitorSurface,
   createCardBackTexture,
   createCardFaceTexture,
+  createFloatingLabelSprite,
   createTableFeltTexture,
   renderBotMonitor,
+  updateFloatingLabel,
   type BotMonitorSurface,
+  type LabelSpriteSurface,
 } from './ProceduralAssets.ts';
 
 interface FlyingCard {
@@ -22,9 +32,7 @@ interface FlyingCard {
   startPos: THREE.Vector3;
   endPos: THREE.Vector3;
   endRotY: number;
-  endRotZ: number;
   progress: number;
-  seatIndex: number;
 }
 
 interface EjectedShell {
@@ -40,6 +48,8 @@ interface SparkParticle {
   life: number;
 }
 
+type BotAnimState = 'idle' | 'cower' | 'celebrate' | 'hit';
+
 interface SeatRig {
   playerId: string;
   seatIndex: number;
@@ -51,10 +61,13 @@ interface SeatRig {
   monitorSurface: BotMonitorSurface;
   targetRing: THREE.Mesh;
   armorHalo: THREE.Mesh;
+  magnetProp: THREE.Group;
   cuffProp: THREE.Group;
   hitCollider: THREE.Mesh;
   eyeLeft: THREE.Mesh;
   eyeRight: THREE.Mesh;
+  animState: BotAnimState;
+  animTimer: number;
 }
 
 interface ItemTotem {
@@ -66,6 +79,7 @@ interface ItemTotem {
 }
 
 export interface SceneInteractionCallbacks {
+  onClickDeal: () => void;
   onClickHit: () => void;
   onClickStand: () => void;
   onClickItem: (itemIndex: number) => void;
@@ -101,30 +115,50 @@ export class BlackRoomScene3D {
   private muzzleFlashLife = 0;
   private emergencyPulse = 0;
 
-  // Revolver rig
+  // Automated Center Turret Rig
+  private turretRing!: THREE.Mesh;
   private revolverPivot = new THREE.Group();
   private revolverBody = new THREE.Group();
   private cylinderGroup = new THREE.Group();
   private barrelExtension!: THREE.Mesh;
   private hammerMesh!: THREE.Mesh;
   private muzzleCone!: THREE.Mesh;
+  private laserBeam!: THREE.Mesh;
   private revolverTargetYaw = 0;
   private revolverCurrentYaw = 0;
-  private revolverTargetLift = 0;
-  private revolverCurrentLift = 0;
+  private revolverTargetLift = 0.08;
+  private revolverCurrentLift = 0.08;
   private revolverRecoil = 0;
   private cylinderSpinVel = 0;
   private hammerCockAmount = 0;
+  private laserActive = false;
 
   // Shell inspection display tray
   private shellDisplayGroup = new THREE.Group();
   private shellDisplayTimer = 0;
 
-  // Table props & interactive targets
+  // Diegetic 3D Table Props & Floating Labels
+  private dealPlaqueGroup = new THREE.Group();
+  private dealPlaqueCollider!: THREE.Mesh;
+  private dealPlaqueLabel!: LabelSpriteSurface;
+
   private cardShoeCollider!: THREE.Mesh;
   private cardShoeGlow!: THREE.Mesh;
+  private hitLabel!: LabelSpriteSurface;
+
   private standBellCollider!: THREE.Mesh;
   private standBellGlow!: THREE.Mesh;
+  private standLabel!: LabelSpriteSurface;
+
+  private selfShotGroup = new THREE.Group();
+  private selfShotCollider!: THREE.Mesh;
+  private selfShotLabel!: LabelSpriteSurface;
+  private canShootSelf = false;
+
+  // Diegetic 3D Player Vitals (on Player 1's table rail)
+  private playerVitalsGroup = new THREE.Group();
+  private playerScoreLabel!: LabelSpriteSurface;
+  private playerMagnetProp!: THREE.Group;
 
   // Dynamic entities
   private seatRigs = new Map<string, SeatRig>();
@@ -134,17 +168,20 @@ export class BlackRoomScene3D {
   private fxContainer = new THREE.Group();
 
   private flyingCards: FlyingCard[] = [];
-  private seatCardMeshes = new Map<string, THREE.Mesh[]>();
   private itemTotems: ItemTotem[] = [];
   private ejectedShells: EjectedShell[] = [];
   private sparks: SparkParticle[] = [];
 
-  // Raycasting
+  // Raycasting & Touch/Drag Look
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
+  private pointerDownPos = new THREE.Vector2();
+  private isDragging = false;
+  private dragMoved = false;
+
   private hoveredSeatId: string | null = null;
   private hoveredItemIndex: number | null = null;
-  private hoveredAction: 'HIT' | 'STAND' | null = null;
+  private hoveredAction: 'DEAL' | 'HIT' | 'STAND' | 'SELF_SHOT' | null = null;
   private validTargetIds = new Set<string>();
   private lastState: GameStateDTO | null = null;
   private monitorTimer = 0;
@@ -159,7 +196,7 @@ export class BlackRoomScene3D {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#040507');
-    this.scene.fog = new THREE.FogExp2('#050609', 0.068);
+    this.scene.fog = new THREE.FogExp2('#050609', 0.056);
 
     this.cameraDirector = new CameraDirector(width / height);
 
@@ -173,9 +210,9 @@ export class BlackRoomScene3D {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    // Post-Processing Pipeline: RenderPass -> UnrealBloomPass -> Custom CRT ShaderPass -> OutputPass
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.cameraDirector.camera));
 
@@ -189,7 +226,7 @@ export class BlackRoomScene3D {
 
     this.buildBunkerEnvironment();
     this.buildCasinoTable();
-    this.buildRevolverRig();
+    this.buildAutomatedTurretRig();
     this.buildTableInteractiveProps();
     this.buildAtmosphericDust();
 
@@ -198,6 +235,10 @@ export class BlackRoomScene3D {
     this.scene.add(this.itemContainer);
     this.scene.add(this.fxContainer);
     this.scene.add(this.shellDisplayGroup);
+    this.scene.add(this.playerVitalsGroup);
+
+    // Show 3 preview rival silhouettes at the table right away in Lobby!
+    this.buildPreviewSeats();
 
     this.bindEngineEvents();
     this.bindDomEvents();
@@ -212,14 +253,19 @@ export class BlackRoomScene3D {
     return this.cameraDirector.toggleTacticalView();
   }
 
+  setDealPlaqueText(title: string, subtitle: string, visible: boolean): void {
+    this.dealPlaqueGroup.visible = visible;
+    if (visible) {
+      updateFloatingLabel(this.dealPlaqueLabel, title, subtitle, '#facc15');
+    }
+  }
+
   private buildBunkerEnvironment(): void {
-    // Balanced Casino Noir ambient + hemisphere lighting
     const hemi = new THREE.HemisphereLight('#4f6d94', '#16100d', 0.72);
     this.scene.add(hemi);
     const ambient = new THREE.AmbientLight('#1d2738', 0.48);
     this.scene.add(ambient);
 
-    // Subtle cool cyan back rim + warm front fill for crisp 3D silhouettes & PBR metal sheen
     const keyDir = new THREE.DirectionalLight('#ffdfb0', 0.58);
     keyDir.position.set(2.5, 6.2, 4.5);
     this.scene.add(keyDir);
@@ -228,28 +274,25 @@ export class BlackRoomScene3D {
     rimDir.position.set(-4.5, 4.8, -5.5);
     this.scene.add(rimDir);
 
-    // Concrete octagonal bunker room
     const wallMat = new THREE.MeshStandardMaterial({
       color: '#111419',
       roughness: 0.92,
       metalness: 0.08,
       side: THREE.BackSide,
     });
-    const room = new THREE.Mesh(new THREE.CylinderGeometry(11.5, 11.5, 9, 8, 1, false), wallMat);
-    room.position.y = 4.2;
+    const room = new THREE.Mesh(new THREE.CylinderGeometry(12.2, 12.2, 9.5, 8, 1, false), wallMat);
+    room.position.y = 4.4;
     room.receiveShadow = true;
     this.scene.add(room);
 
-    // Dark tiled floor
     const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(12, 16),
+      new THREE.CircleGeometry(12.5, 16),
       new THREE.MeshStandardMaterial({ color: '#090a0d', roughness: 0.85, metalness: 0.15 }),
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    // Vertical bunker pillars with glowing neon accent slits
     const pillarMat = new THREE.MeshStandardMaterial({ color: '#161a22', roughness: 0.75, metalness: 0.35 });
     const redStripMat = new THREE.MeshStandardMaterial({
       color: '#ef4444',
@@ -264,18 +307,18 @@ export class BlackRoomScene3D {
 
     for (let i = 0; i < 8; i += 1) {
       const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
-      const px = Math.cos(a) * 9.8;
-      const pz = Math.sin(a) * 9.8;
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.85, 8.5, 0.85), pillarMat);
-      pillar.position.set(px, 4.25, pz);
-      pillar.lookAt(0, 4.25, 0);
+      const px = Math.cos(a) * 10.2;
+      const pz = Math.sin(a) * 10.2;
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.85, 8.8, 0.85), pillarMat);
+      pillar.position.set(px, 4.4, pz);
+      pillar.lookAt(0, 4.4, 0);
       this.scene.add(pillar);
 
       const strip = new THREE.Mesh(
         new THREE.BoxGeometry(0.08, 4.2, 0.06),
         i % 2 === 0 ? redStripMat : cyanStripMat,
       );
-      strip.position.set(Math.cos(a) * 9.3, 3.6, Math.sin(a) * 9.3);
+      strip.position.set(Math.cos(a) * 9.7, 3.6, Math.sin(a) * 9.7);
       strip.lookAt(0, 3.6, 0);
       this.scene.add(strip);
     }
@@ -319,18 +362,15 @@ export class BlackRoomScene3D {
     this.mainSpotLight.castShadow = true;
     this.mainSpotLight.shadow.mapSize.set(2048, 2048);
     this.mainSpotLight.shadow.bias = -0.0005;
-    // Target in pendantPivot local space: -6.8 places target at y=0.8 right on the table felt!
     this.mainSpotLight.target.position.set(0, -6.8, 0);
     this.pendantPivot.add(this.mainSpotLight);
     this.pendantPivot.add(this.mainSpotLight.target);
 
-    // Warm tabletop pool light so felt markings, cards, and PBR revolver gleam richly without blowing out cards
     const tablePool = new THREE.PointLight('#ffd89b', 7.5, 14, 1.25);
     tablePool.position.set(0, 3.6, 0.45);
     this.scene.add(tablePool);
 
-    // Subtle cool cyan back-fill + red emergency pulse light
-    const rimBack = new THREE.PointLight('#38bdf8', 12, 16, 1.2);
+    const rimBack = new THREE.PointLight('#38bdf8', 11, 16, 1.2);
     rimBack.position.set(0, 3.6, -5.2);
     this.scene.add(rimBack);
 
@@ -338,7 +378,6 @@ export class BlackRoomScene3D {
     this.emergencyLight.position.set(0, 4.4, 0.5);
     this.scene.add(this.emergencyLight);
 
-    // Muzzle flash dynamic point light
     this.muzzleLight = new THREE.PointLight('#ffaa33', 0, 12);
     this.muzzleLight.position.set(0, TABLE_Y + 0.5, 0);
     this.scene.add(this.muzzleLight);
@@ -347,7 +386,6 @@ export class BlackRoomScene3D {
   private buildCasinoTable(): void {
     const tableGroup = new THREE.Group();
 
-    // Heavy industrial pedestal base
     const baseMat = new THREE.MeshStandardMaterial({ color: '#141518', metalness: 0.72, roughness: 0.4 });
     const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.35, TABLE_Y - 0.12, 8), baseMat);
     ped.position.y = (TABLE_Y - 0.12) / 2;
@@ -355,113 +393,130 @@ export class BlackRoomScene3D {
     ped.receiveShadow = true;
     tableGroup.add(ped);
 
-    // Mahogany outer octagonal rim
-    const woodMat = new THREE.MeshStandardMaterial({
-      color: '#2b1410',
-      roughness: 0.42,
-      metalness: 0.18,
-    });
-    const rimOuter = new THREE.Mesh(new THREE.CylinderGeometry(TABLE_RADIUS + 0.32, TABLE_RADIUS + 0.24, 0.22, 8), woodMat);
+    const woodMat = new THREE.MeshStandardMaterial({ color: '#2b1410', roughness: 0.42, metalness: 0.18 });
+    const rimOuter = new THREE.Mesh(
+      new THREE.CylinderGeometry(TABLE_RADIUS + 0.32, TABLE_RADIUS + 0.24, 0.22, 8),
+      woodMat,
+    );
     rimOuter.position.y = TABLE_Y - 0.08;
     rimOuter.receiveShadow = true;
     rimOuter.castShadow = true;
     tableGroup.add(rimOuter);
 
-    // Gold trim ring
     const goldMat = new THREE.MeshStandardMaterial({ color: '#d4af37', metalness: 0.85, roughness: 0.28 });
     const trim = new THREE.Mesh(new THREE.TorusGeometry(TABLE_RADIUS - 0.02, 0.045, 10, 48), goldMat);
     trim.rotation.x = Math.PI / 2;
-    trim.position.y = TABLE_Y + 0.035;
+    trim.position.y = TABLE_Y + 0.045;
     tableGroup.add(trim);
 
-    // Felt playing surface cleanly elevated above mahogany rim (prevents Z-fighting)
     const feltTex = createTableFeltTexture();
-    const feltMat = new THREE.MeshStandardMaterial({
-      map: feltTex,
-      roughness: 0.92,
-      metalness: 0.02,
-    });
-    const felt = new THREE.Mesh(new THREE.CylinderGeometry(TABLE_RADIUS - 0.03, TABLE_RADIUS - 0.03, 0.06, 48), feltMat);
+    const feltMat = new THREE.MeshStandardMaterial({ map: feltTex, roughness: 0.92, metalness: 0.02 });
+    const felt = new THREE.Mesh(
+      new THREE.CylinderGeometry(TABLE_RADIUS - 0.03, TABLE_RADIUS - 0.03, 0.06, 48),
+      feltMat,
+    );
     felt.position.y = TABLE_Y + 0.018;
     felt.receiveShadow = true;
     tableGroup.add(felt);
 
-    // Brass corner studs around octagonal rail
     for (let i = 0; i < 8; i += 1) {
       const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
       const stud = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.06, 12), goldMat);
-      stud.position.set(Math.cos(a) * (TABLE_RADIUS + 0.14), TABLE_Y + 0.045, Math.sin(a) * (TABLE_RADIUS + 0.14));
+      stud.position.set(
+        Math.cos(a) * (TABLE_RADIUS + 0.14),
+        TABLE_Y + 0.045,
+        Math.sin(a) * (TABLE_RADIUS + 0.14),
+      );
       tableGroup.add(stud);
     }
 
-    // Center lazy-Susan steel turret plate for the revolver
+    // Motorized Automated Center Turret Base Plate + Glowing Servo Ring
     const plate = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.72, 0.78, 0.04, 32),
-      new THREE.MeshStandardMaterial({ color: '#1b1f27', metalness: 0.82, roughness: 0.32 }),
+      new THREE.CylinderGeometry(0.74, 0.82, 0.06, 32),
+      new THREE.MeshStandardMaterial({ color: '#1b1f27', metalness: 0.85, roughness: 0.3 }),
     );
-    plate.position.y = TABLE_Y + 0.062;
+    plate.position.y = TABLE_Y + 0.065;
     plate.receiveShadow = true;
     tableGroup.add(plate);
+
+    this.turretRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.76, 0.83, 32),
+      new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.55, side: THREE.DoubleSide }),
+    );
+    this.turretRing.rotation.x = -Math.PI / 2;
+    this.turretRing.position.y = TABLE_Y + 0.098;
+    tableGroup.add(this.turretRing);
 
     this.scene.add(tableGroup);
   }
 
-  private buildRevolverRig(): void {
-    this.revolverPivot.position.set(0, TABLE_Y + 0.16, 0);
-    this.revolverPivot.scale.setScalar(1.38);
+  private buildAutomatedTurretRig(): void {
+    this.revolverPivot.position.set(0, TABLE_Y + 0.18, 0);
+    this.revolverPivot.scale.setScalar(1.36);
     this.scene.add(this.revolverPivot);
 
-    // Orient revolver so local +Z points downrange toward target angle
+    // Automated servo pedestal stem holding the gun so nobody picks it up — it rotates automatically!
+    const servoStem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.16, 0.22, 12),
+      new THREE.MeshStandardMaterial({ color: '#262b34', metalness: 0.85, roughness: 0.3 }),
+    );
+    servoStem.position.set(0, -0.02, -0.06);
+    this.revolverPivot.add(servoStem);
+
     this.revolverPivot.add(this.revolverBody);
 
-    const gunmetal = new THREE.MeshStandardMaterial({
-      color: '#2c313a',
-      metalness: 0.88,
-      roughness: 0.28,
-    });
-    const darkSteel = new THREE.MeshStandardMaterial({
-      color: '#181b21',
-      metalness: 0.82,
-      roughness: 0.38,
-    });
-    const walnut = new THREE.MeshStandardMaterial({
-      color: '#4c2516',
-      roughness: 0.55,
-      metalness: 0.08,
-    });
-    const brass = new THREE.MeshStandardMaterial({
-      color: '#d4af37',
-      metalness: 0.9,
-      roughness: 0.22,
-    });
+    const gunmetal = new THREE.MeshStandardMaterial({ color: '#2c313a', metalness: 0.88, roughness: 0.28 });
+    const darkSteel = new THREE.MeshStandardMaterial({ color: '#181b21', metalness: 0.82, roughness: 0.38 });
+    const walnut = new THREE.MeshStandardMaterial({ color: '#4c2516', roughness: 0.55, metalness: 0.08 });
+    const brass = new THREE.MeshStandardMaterial({ color: '#d4af37', metalness: 0.9, roughness: 0.22 });
 
-    // Grip angled backward (-Z)
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.34, 0.17), walnut);
-    grip.position.set(0, -0.08, -0.34);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.32, 0.16), walnut);
+    grip.position.set(0, -0.06, -0.34);
     grip.rotation.x = 0.42;
     grip.castShadow = true;
     this.revolverBody.add(grip);
 
-    // Receiver frame
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.2, 0.44), darkSteel);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.44), darkSteel);
     frame.position.set(0, 0.08, -0.06);
     frame.castShadow = true;
     this.revolverBody.add(frame);
 
-    // Trigger guard
-    const guard = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.015, 8, 16), gunmetal);
-    guard.position.set(0, -0.04, -0.14);
-    guard.rotation.y = Math.PI / 2;
-    this.revolverBody.add(guard);
+    // Motorized top rail + laser sight housing
+    const laserPod = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.055, 0.18), darkSteel);
+    laserPod.position.set(0, 0.23, 0.22);
+    this.revolverBody.add(laserPod);
 
-    // Rotating 6-chamber cylinder
+    const laserDiode = new THREE.Mesh(
+      new THREE.SphereGeometry(0.022, 8, 8),
+      new THREE.MeshBasicMaterial({ color: '#ff1e38' }),
+    );
+    laserDiode.position.set(0, 0.23, 0.31);
+    this.revolverBody.add(laserDiode);
+
+    // Glowing 3D Red Laser Sight Beam extending downrange
+    const beamGeo = new THREE.CylinderGeometry(0.008, 0.008, 3.2, 8);
+    beamGeo.rotateX(Math.PI / 2);
+    beamGeo.translate(0, 0, 1.6);
+    this.laserBeam = new THREE.Mesh(
+      beamGeo,
+      new THREE.MeshBasicMaterial({
+        color: '#ff1e38',
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.laserBeam.position.set(0, 0.23, 0.32);
+    this.revolverBody.add(this.laserBeam);
+
+    // 6-chamber rotating cylinder
     this.cylinderGroup.position.set(0, 0.12, -0.02);
     const cylCore = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.24, 18), gunmetal);
     cylCore.rotation.x = Math.PI / 2;
     cylCore.castShadow = true;
     this.cylinderGroup.add(cylCore);
 
-    // 6 chamber recesses with brass rims
     for (let i = 0; i < 6; i += 1) {
       const a = (i / 6) * Math.PI * 2;
       const chamber = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.248, 10), brass);
@@ -471,31 +526,22 @@ export class BlackRoomScene3D {
     }
     this.revolverBody.add(this.cylinderGroup);
 
-    // Base barrel (always present)
     const baseBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.36, 14), gunmetal);
     baseBarrel.rotation.x = Math.PI / 2;
-    baseBarrel.position.set(0, 0.155, 0.30);
+    baseBarrel.position.set(0, 0.155, 0.3);
     baseBarrel.castShadow = true;
     this.revolverBody.add(baseBarrel);
 
-    // Detachable barrel extension (hidden when Bone Saw is active!)
     this.barrelExtension = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.42, 14), gunmetal);
     this.barrelExtension.rotation.x = Math.PI / 2;
     this.barrelExtension.position.set(0, 0.155, 0.68);
     this.barrelExtension.castShadow = true;
-
-    // Front iron sight on extension
-    const sight = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.05, 0.06), brass);
-    sight.position.set(0, 0.16, 0.055);
-    this.barrelExtension.add(sight);
     this.revolverBody.add(this.barrelExtension);
 
-    // Hammer
     this.hammerMesh = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.12, 0.08), brass);
     this.hammerMesh.position.set(0, 0.21, -0.25);
     this.revolverBody.add(this.hammerMesh);
 
-    // Volumetric muzzle flash cone (invisible until live shot)
     this.muzzleCone = new THREE.Mesh(
       new THREE.ConeGeometry(0.28, 0.95, 12, 1, true),
       new THREE.MeshBasicMaterial({
@@ -510,51 +556,84 @@ export class BlackRoomScene3D {
     this.muzzleCone.rotation.x = Math.PI / 2;
     this.muzzleCone.position.set(0, 0.155, 1.32);
     this.revolverBody.add(this.muzzleCone);
-
-    // Lay slightly pitched in resting posture
-    this.revolverBody.rotation.z = 0.22;
   }
 
   private buildTableInteractiveProps(): void {
-    // 1. 3D Dealer Card Shoe (Left-front of table -> click to HIT)
+    // 1. 3D Deal Contract Plaque (visible on the front felt in LOBBY / GAME_OVER -> tap to start!)
+    this.dealPlaqueGroup.position.set(0, TABLE_Y + 0.1, 1.45);
+    const plaqueBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(1.38, 0.07, 0.82),
+      new THREE.MeshStandardMaterial({ color: '#1b1410', roughness: 0.45, metalness: 0.35 }),
+    );
+    plaqueBoard.castShadow = true;
+    this.dealPlaqueGroup.add(plaqueBoard);
+
+    const plaqueTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(1.44, 0.05, 0.88),
+      new THREE.MeshStandardMaterial({ color: '#d4af37', metalness: 0.85, roughness: 0.25 }),
+    );
+    plaqueTrim.position.y = -0.015;
+    this.dealPlaqueGroup.add(plaqueTrim);
+
+    this.dealPlaqueLabel = createFloatingLabelSprite('BLACK ROOM v2.5', 'TAP HERE TO DEAL IN', '#facc15', 1.95, 0.68);
+    this.dealPlaqueLabel.sprite.position.set(0, 0.46, 0);
+    this.dealPlaqueGroup.add(this.dealPlaqueLabel.sprite);
+
+    this.dealPlaqueCollider = new THREE.Mesh(
+      new THREE.BoxGeometry(1.85, 0.9, 1.25),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    this.dealPlaqueCollider.position.y = 0.25;
+    this.dealPlaqueGroup.add(this.dealPlaqueCollider);
+    this.scene.add(this.dealPlaqueGroup);
+
+    // 2. 3D Dealer Card Shoe (Left-front -> tap to HIT)
     const shoeGroup = new THREE.Group();
-    shoeGroup.position.set(-1.35, TABLE_Y + 0.13, 1.25);
-    shoeGroup.rotation.y = 0.55;
+    shoeGroup.position.set(-1.38, TABLE_Y + 0.15, 1.28);
+    shoeGroup.rotation.y = 0.52;
 
     const shoeMat = new THREE.MeshStandardMaterial({ color: '#17191f', metalness: 0.65, roughness: 0.3 });
     const shoeBody = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.24, 0.72), shoeMat);
     shoeBody.castShadow = true;
     shoeGroup.add(shoeBody);
 
-    // Top card deck peeking out of shoe
     const deckCard = new THREE.Mesh(
       new THREE.BoxGeometry(0.36, 0.12, 0.52),
-      new THREE.MeshStandardMaterial({ map: createCardBackTexture(), roughness: 0.5 }),
+      new THREE.MeshStandardMaterial({ map: createCardBackTexture(), roughness: 0.55 }),
     );
     deckCard.position.set(0, 0.11, 0.04);
     shoeGroup.add(deckCard);
 
     this.cardShoeGlow = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.48, 24),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.25, side: THREE.DoubleSide }),
+      new THREE.RingGeometry(0.42, 0.5, 24),
+      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.2, side: THREE.DoubleSide }),
     );
     this.cardShoeGlow.rotation.x = -Math.PI / 2;
-    this.cardShoeGlow.position.y = -0.09;
+    this.cardShoeGlow.position.y = -0.08;
     shoeGroup.add(this.cardShoeGlow);
 
+    this.hitLabel = createFloatingLabelSprite('HIT', 'TAP DECK', '#38bdf8', 0.96, 0.36);
+    this.hitLabel.sprite.position.set(0, 0.48, 0);
+    this.hitLabel.sprite.visible = false;
+    shoeGroup.add(this.hitLabel.sprite);
+
     this.cardShoeCollider = new THREE.Mesh(
-      new THREE.BoxGeometry(0.65, 0.42, 0.88),
+      new THREE.BoxGeometry(0.85, 0.72, 1.05),
       new THREE.MeshBasicMaterial({ visible: false }),
     );
+    this.cardShoeCollider.position.y = 0.18;
     shoeGroup.add(this.cardShoeCollider);
     this.scene.add(shoeGroup);
 
-    // 2. 3D Brass Stand Bell (Right-front of table -> click to STAND)
+    // 3. 3D Brass Stand Bell (Right-front -> tap to STAND)
     const bellGroup = new THREE.Group();
-    bellGroup.position.set(1.35, TABLE_Y + 0.06, 1.25);
+    bellGroup.position.set(1.38, TABLE_Y + 0.08, 1.28);
 
     const brassMat = new THREE.MeshStandardMaterial({ color: '#d4af37', metalness: 0.9, roughness: 0.2 });
-    const bellBase = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.06, 20), new THREE.MeshStandardMaterial({ color: '#111115', roughness: 0.5 }));
+    const bellBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.28, 0.06, 20),
+      new THREE.MeshStandardMaterial({ color: '#111115', roughness: 0.5 }),
+    );
     bellGroup.add(bellBase);
 
     const bellDome = new THREE.Mesh(
@@ -570,23 +649,97 @@ export class BlackRoomScene3D {
     bellGroup.add(bellBtn);
 
     this.standBellGlow = new THREE.Mesh(
-      new THREE.RingGeometry(0.32, 0.37, 24),
-      new THREE.MeshBasicMaterial({ color: '#22c55e', transparent: true, opacity: 0.25, side: THREE.DoubleSide }),
+      new THREE.RingGeometry(0.32, 0.39, 24),
+      new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.2, side: THREE.DoubleSide }),
     );
     this.standBellGlow.rotation.x = -Math.PI / 2;
-    this.standBellGlow.position.y = -0.02;
+    this.standBellGlow.position.y = -0.01;
     bellGroup.add(this.standBellGlow);
 
+    this.standLabel = createFloatingLabelSprite('STAND', 'TAP BELL', '#facc15', 0.96, 0.36);
+    this.standLabel.sprite.position.set(0, 0.54, 0);
+    this.standLabel.sprite.visible = false;
+    bellGroup.add(this.standLabel.sprite);
+
     this.standBellCollider = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.36, 0.36, 0.38, 12),
+      new THREE.CylinderGeometry(0.46, 0.46, 0.65, 12),
       new THREE.MeshBasicMaterial({ visible: false }),
     );
+    this.standBellCollider.position.y = 0.22;
     bellGroup.add(this.standBellCollider);
     this.scene.add(bellGroup);
+
+    // 4. 3D Self-Shot Gamble Token (appears in front of player ONLY when you win round & can shoot self!)
+    this.selfShotGroup.position.set(0, TABLE_Y + 0.1, 1.38);
+    this.selfShotGroup.visible = false;
+
+    const tokenCoin = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.34, 0.36, 0.08, 24),
+      new THREE.MeshStandardMaterial({
+        color: '#ef4444',
+        emissive: '#991b1b',
+        emissiveIntensity: 0.85,
+        metalness: 0.75,
+        roughness: 0.22,
+      }),
+    );
+    tokenCoin.castShadow = true;
+    this.selfShotGroup.add(tokenCoin);
+
+    const tokenRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.4, 0.47, 24),
+      new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.85, side: THREE.DoubleSide }),
+    );
+    tokenRing.rotation.x = -Math.PI / 2;
+    tokenRing.position.y = -0.02;
+    this.selfShotGroup.add(tokenRing);
+
+    this.selfShotLabel = createFloatingLabelSprite('SHOOT SELF', 'BLANK = EXTRA SHOT!', '#facc15', 1.55, 0.52);
+    this.selfShotLabel.sprite.position.set(0, 0.48, 0);
+    this.selfShotGroup.add(this.selfShotLabel.sprite);
+
+    this.selfShotCollider = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.55, 0.55, 0.75, 14),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    this.selfShotCollider.position.y = 0.25;
+    this.selfShotGroup.add(this.selfShotCollider);
+    this.scene.add(this.selfShotGroup);
+
+    // 5. Diegetic 3D Player Score Badge & Uno-Reverse Magnet on Player 1's table rail
+    this.playerScoreLabel = createFloatingLabelSprite('HAND: —', 'HP 3/3', '#38bdf8', 1.05, 0.36);
+    this.playerScoreLabel.sprite.position.set(0, TABLE_Y + 0.42, 1.88);
+    this.playerScoreLabel.sprite.visible = false;
+    this.playerVitalsGroup.add(this.playerScoreLabel.sprite);
+
+    this.playerMagnetProp = this.createMagnetMesh();
+    this.playerMagnetProp.position.set(1.25, TABLE_Y + 0.14, 2.38);
+    this.playerMagnetProp.visible = false;
+    this.playerVitalsGroup.add(this.playerMagnetProp);
+  }
+
+  private createMagnetMesh(): THREE.Group {
+    const g = new THREE.Group();
+    const redMat = new THREE.MeshStandardMaterial({
+      color: '#f43f5e',
+      emissive: '#e11d48',
+      emissiveIntensity: 0.65,
+      metalness: 0.7,
+      roughness: 0.25,
+    });
+    const arc = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.032, 10, 20, Math.PI), redMat);
+    arc.rotation.x = Math.PI / 2;
+    const tipMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.9, roughness: 0.15 });
+    const t1 = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.065, 0.08), tipMat);
+    t1.position.set(-0.13, 0, 0.04);
+    const t2 = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.065, 0.08), tipMat);
+    t2.position.set(0.13, 0, 0.04);
+    g.add(arc, t1, t2);
+    return g;
   }
 
   private buildAtmosphericDust(): void {
-    const count = 260;
+    const count = 220;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i += 1) {
       positions[i * 3] = (Math.random() - 0.5) * 9.5;
@@ -607,63 +760,169 @@ export class BlackRoomScene3D {
     this.scene.add(this.dustPoints);
   }
 
-  private getSeatPosition(seatIndex: number, totalPlayers: number): { angle: number; worldPos: THREE.Vector3; cardAnchor: THREE.Vector3 } {
-    // Seat 0 (Human) is at +Z (angle = Math.PI / 2)
-    // Bots are evenly distributed across the upper arc facing the player
+  private buildPreviewSeats(): void {
+    // Give the lobby table immediate life with 3 idle hooded opponents sitting across the table
+    const previewPlayers: PlayerState[] = [
+      {
+        id: 'human',
+        name: 'YOU',
+        seatIndex: 0,
+        isBot: false,
+        archetype: 'TACTICAL',
+        accentColor: '#38bdf8',
+        hp: 3,
+        maxHp: 3,
+        cards: [],
+        inventory: [],
+        itemsUsedThisTurn: 0,
+        stood: false,
+        busted: false,
+        eliminated: false,
+        handcuffed: false,
+        armor: false,
+        sawed: false,
+        reverseMagnet: false,
+        panic: false,
+        tilt: false,
+        knownCurrentShell: null,
+      },
+      {
+        id: 'preview-1',
+        name: 'VIKTOR // BUTCHER',
+        seatIndex: 1,
+        isBot: true,
+        archetype: 'AGGRESSIVE',
+        accentColor: '#ef4444',
+        hp: 3,
+        maxHp: 3,
+        cards: [],
+        inventory: [],
+        itemsUsedThisTurn: 0,
+        stood: false,
+        busted: false,
+        eliminated: false,
+        handcuffed: false,
+        armor: false,
+        sawed: false,
+        reverseMagnet: false,
+        panic: false,
+        tilt: false,
+        knownCurrentShell: null,
+      },
+      {
+        id: 'preview-2',
+        name: 'SORA // ACTUARY',
+        seatIndex: 2,
+        isBot: true,
+        archetype: 'TACTICAL',
+        accentColor: '#38bdf8',
+        hp: 3,
+        maxHp: 3,
+        cards: [],
+        inventory: [],
+        itemsUsedThisTurn: 0,
+        stood: false,
+        busted: false,
+        eliminated: false,
+        handcuffed: false,
+        armor: false,
+        sawed: false,
+        reverseMagnet: false,
+        panic: false,
+        tilt: false,
+        knownCurrentShell: null,
+      },
+      {
+        id: 'preview-3',
+        name: 'MAREK // THE RAT',
+        seatIndex: 3,
+        isBot: true,
+        archetype: 'CAUTIOUS',
+        accentColor: '#22c55e',
+        hp: 3,
+        maxHp: 3,
+        cards: [],
+        inventory: [],
+        itemsUsedThisTurn: 0,
+        stood: false,
+        busted: false,
+        eliminated: false,
+        handcuffed: false,
+        armor: false,
+        sawed: false,
+        reverseMagnet: false,
+        panic: false,
+        tilt: false,
+        knownCurrentShell: null,
+      },
+    ];
+    this.rebuildSeats(previewPlayers);
+    for (const p of previewPlayers) {
+      const rig = this.seatRigs.get(p.id);
+      if (rig) {
+        renderBotMonitor(rig.monitorSurface, p, false, false, false, false, 0);
+      }
+    }
+  }
+
+  private getSeatPosition(
+    seatIndex: number,
+    totalPlayers: number,
+  ): { angle: number; worldPos: THREE.Vector3; cardAnchor: THREE.Vector3 } {
     let angle = Math.PI / 2;
     if (seatIndex > 0) {
       const botCount = Math.max(1, totalPlayers - 1);
-      const span = Math.min(Math.PI * 1.24, botCount * 0.62);
+      const span = Math.min(Math.PI * 1.18, botCount * 0.6);
       const startAngle = -Math.PI / 2 - span / 2;
       const t = botCount === 1 ? 0.5 : (seatIndex - 1) / (botCount - 1);
       angle = startAngle + t * span;
     }
-    const worldPos = new THREE.Vector3(Math.cos(angle) * (TABLE_RADIUS + 0.92), TABLE_Y, Math.sin(angle) * (TABLE_RADIUS + 0.92));
-    const cardAnchor = new THREE.Vector3(Math.cos(angle) * (TABLE_RADIUS - 0.82), TABLE_Y + 0.066, Math.sin(angle) * (TABLE_RADIUS - 0.82));
+    const worldPos = new THREE.Vector3(
+      Math.cos(angle) * (TABLE_RADIUS + 0.92),
+      TABLE_Y,
+      Math.sin(angle) * (TABLE_RADIUS + 0.92),
+    );
+    const cardAnchor = new THREE.Vector3(
+      Math.cos(angle) * (TABLE_RADIUS - 0.84),
+      TABLE_Y + 0.068,
+      Math.sin(angle) * (TABLE_RADIUS - 0.84),
+    );
     return { angle, worldPos, cardAnchor };
   }
 
-  private rebuildSeats(state: GameStateDTO): void {
-    // Clear existing seats
+  private rebuildSeats(players: PlayerState[]): void {
     this.seatContainer.clear();
     this.seatRigs.clear();
 
-    const total = state.players.length;
-    for (const player of state.players) {
+    const total = players.length;
+    for (const player of players) {
       if (!player.isBot) continue;
 
       const { angle, worldPos, cardAnchor } = this.getSeatPosition(player.seatIndex, total);
       const group = new THREE.Group();
       group.position.copy(worldPos);
-      // Face toward table center (0, TABLE_Y, 0)
       group.lookAt(0, TABLE_Y, 0);
 
-      // Noir Hooded Opponent Silhouette
       const avatarGroup = new THREE.Group();
-      const coatMat = new THREE.MeshStandardMaterial({
-        color: '#12141a',
-        roughness: 0.82,
-        metalness: 0.14,
-      });
+      const coatMat = new THREE.MeshStandardMaterial({ color: '#12141a', roughness: 0.82, metalness: 0.14 });
       const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.52, 1.05, 10), coatMat);
       torso.position.y = 0.35;
       torso.castShadow = true;
       avatarGroup.add(torso);
 
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.26, 14, 14), new THREE.MeshStandardMaterial({ color: '#0c0d11', roughness: 0.9 }));
+      const head = new THREE.Mesh(
+        new THREE.SphereGeometry(0.26, 14, 14),
+        new THREE.MeshStandardMaterial({ color: '#0c0d11', roughness: 0.9 }),
+      );
       head.position.y = 1.08;
       head.castShadow = true;
       avatarGroup.add(head);
 
-      const hood = new THREE.Mesh(
-        new THREE.ConeGeometry(0.34, 0.48, 12),
-        coatMat,
-      );
+      const hood = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.48, 12), coatMat);
       hood.position.set(0, 1.2, -0.05);
       hood.rotation.x = -0.22;
       avatarGroup.add(hood);
 
-      // Glowing cyber-noir visor eyes
       const eyeMat = new THREE.MeshBasicMaterial({ color: player.accentColor });
       const eyeLeft = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.025, 0.03), eyeMat);
       eyeLeft.position.set(-0.085, 1.1, 0.23);
@@ -675,7 +934,6 @@ export class BlackRoomScene3D {
 
       group.add(avatarGroup);
 
-      // Table-mounted live CRT telemetry monitor beside/in front of seat
       const monitorSurface = createBotMonitorSurface();
       const monFrame = new THREE.Mesh(
         new THREE.BoxGeometry(1.16, 0.74, 0.08),
@@ -694,9 +952,8 @@ export class BlackRoomScene3D {
       monScreen.rotation.x = -0.28;
       group.add(monScreen);
 
-      // Target Reticle Ring on felt in front of seat
       const targetRing = new THREE.Mesh(
-        new THREE.RingGeometry(0.55, 0.66, 28),
+        new THREE.RingGeometry(0.55, 0.68, 28),
         new THREE.MeshBasicMaterial({
           color: '#ef4444',
           transparent: true,
@@ -705,10 +962,9 @@ export class BlackRoomScene3D {
         }),
       );
       targetRing.rotation.x = -Math.PI / 2;
-      targetRing.position.set(0, 0.06, 0.85);
+      targetRing.position.set(0, 0.08, 0.88);
       group.add(targetRing);
 
-      // Kevlar Shield Aura Halo
       const armorHalo = new THREE.Mesh(
         new THREE.TorusGeometry(0.62, 0.035, 10, 32),
         new THREE.MeshBasicMaterial({ color: '#22c55e', transparent: true, opacity: 0.75 }),
@@ -718,7 +974,11 @@ export class BlackRoomScene3D {
       armorHalo.visible = false;
       group.add(armorHalo);
 
-      // 3D Steel Handcuffs prop
+      const magnetProp = this.createMagnetMesh();
+      magnetProp.position.set(0.42, 0.14, 0.95);
+      magnetProp.visible = false;
+      group.add(magnetProp);
+
       const cuffProp = new THREE.Group();
       const cuffMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.9, roughness: 0.2 });
       const c1 = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.022, 8, 16), cuffMat);
@@ -728,16 +988,15 @@ export class BlackRoomScene3D {
       c2.position.x = 0.14;
       c2.rotation.x = Math.PI / 2;
       cuffProp.add(c1, c2);
-      cuffProp.position.set(0, 0.12, 0.98);
+      cuffProp.position.set(-0.32, 0.14, 0.98);
       cuffProp.visible = false;
       group.add(cuffProp);
 
-      // Invisible generous raycast collider for easy 3D clicking
       const hitCollider = new THREE.Mesh(
-        new THREE.BoxGeometry(1.45, 1.8, 1.35),
+        new THREE.BoxGeometry(1.65, 2.0, 1.55),
         new THREE.MeshBasicMaterial({ visible: false }),
       );
-      hitCollider.position.set(0, 0.8, 0.25);
+      hitCollider.position.set(0, 0.85, 0.35);
       group.add(hitCollider);
 
       this.seatContainer.add(group);
@@ -752,18 +1011,27 @@ export class BlackRoomScene3D {
         monitorSurface,
         targetRing,
         armorHalo,
+        magnetProp,
         cuffProp,
         hitCollider,
         eyeLeft,
         eyeRight,
+        animState: 'idle',
+        animTimer: 0,
       });
     }
+  }
+
+  private triggerBotAnim(playerId: string, state: BotAnimState, durationSec = 1.4): void {
+    const rig = this.seatRigs.get(playerId);
+    if (!rig) return;
+    rig.animState = state;
+    rig.animTimer = durationSec;
   }
 
   private clearAllCards(): void {
     this.cardContainer.clear();
     this.flyingCards = [];
-    this.seatCardMeshes.clear();
   }
 
   private spawnDealtCard(playerId: string, card: Card, cardIndex: number, totalPlayers: number): void {
@@ -778,40 +1046,25 @@ export class BlackRoomScene3D {
     const faceMat = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.85, metalness: 0.0 });
     const backMat = new THREE.MeshStandardMaterial({ map: backTex, roughness: 0.65, metalness: 0.05 });
 
-    // BoxGeometry materials order: +x, -x, +y (top face), -y (bottom back), +z, -z
     const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.012, 0.59),
+      new THREE.BoxGeometry(0.44, 0.012, 0.62),
       [edgeMat, edgeMat, faceMat, backMat, edgeMat, edgeMat],
     );
     mesh.castShadow = true;
     mesh.receiveShadow = true;
 
-    const startPos = new THREE.Vector3(-1.35, TABLE_Y + 0.25, 1.25);
+    const startPos = new THREE.Vector3(-1.38, TABLE_Y + 0.25, 1.28);
     mesh.position.copy(startPos);
 
-    // Fan cards sideways along tangent to table circumference
     const tangent = new THREE.Vector3(-Math.sin(angle), 0, Math.cos(angle));
-    const offset = (cardIndex - 0.8) * 0.28;
+    const offset = (cardIndex - 0.6) * 0.34;
     const endPos = cardAnchor.clone().addScaledVector(tangent, offset);
     endPos.y += cardIndex * 0.008;
 
-    // Orient card to face player 0 or face outward cleanly
     const endRotY = player.isBot ? -angle + Math.PI / 2 : 0;
 
     this.cardContainer.add(mesh);
-    const existing = this.seatCardMeshes.get(playerId) ?? [];
-    existing.push(mesh);
-    this.seatCardMeshes.set(playerId, existing);
-
-    this.flyingCards.push({
-      mesh,
-      startPos,
-      endPos,
-      endRotY,
-      endRotZ: 0,
-      progress: 0,
-      seatIndex: player.seatIndex,
-    });
+    this.flyingCards.push({ mesh, startPos, endPos, endRotY, progress: 0 });
   }
 
   private rebuildPlayerItemTotems(human: PlayerState): void {
@@ -821,18 +1074,19 @@ export class BlackRoomScene3D {
     const count = human.inventory.length;
     if (count === 0) return;
 
-    const startX = -((count - 1) * 0.52) / 2;
+    // Place items visibly along Player 1's mahogany table edge so they are easy to tap on both PC & Mobile!
+    const spacing = 0.64;
+    const startX = -((count - 1) * spacing) / 2;
     for (let i = 0; i < count; i += 1) {
       const itemId = human.inventory[i];
       const meta = ITEM_CATALOG[itemId];
       const group = new THREE.Group();
 
-      const x = startX + i * 0.52;
-      const z = 2.68;
-      const baseY = TABLE_Y + 0.14;
+      const x = startX + i * spacing;
+      const z = 2.74;
+      const baseY = TABLE_Y + 0.16;
       group.position.set(x, baseY, z);
 
-      // Build recognizable distinct 3D mini-prop per item
       const accentMat = new THREE.MeshStandardMaterial({
         color: meta.color,
         emissive: meta.color,
@@ -843,15 +1097,15 @@ export class BlackRoomScene3D {
       const steelMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.88, roughness: 0.25 });
 
       const propMesh = this.createItemPropMesh(itemId, accentMat, steelMat);
+      propMesh.scale.setScalar(1.18);
       group.add(propMesh);
 
-      // Pedestal glowing puck
       const baseDisc = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.16, 0.19, 0.04, 16),
+        new THREE.CylinderGeometry(0.2, 0.23, 0.04, 16),
         new THREE.MeshStandardMaterial({
           color: '#111827',
           emissive: meta.color,
-          emissiveIntensity: 0.25,
+          emissiveIntensity: 0.3,
           metalness: 0.5,
           roughness: 0.4,
         }),
@@ -859,10 +1113,16 @@ export class BlackRoomScene3D {
       baseDisc.position.y = -0.09;
       group.add(baseDisc);
 
+      // Tiny crisp diegetic 3D tag floating over each 3D item on the table!
+      const tag = createFloatingLabelSprite(meta.shortCode, `[${i + 1}]`, meta.color, 0.58, 0.24);
+      tag.sprite.position.set(0, 0.34, 0);
+      group.add(tag.sprite);
+
       const collider = new THREE.Mesh(
-        new THREE.BoxGeometry(0.42, 0.46, 0.42),
+        new THREE.BoxGeometry(0.54, 0.62, 0.54),
         new THREE.MeshBasicMaterial({ visible: false }),
       );
+      collider.position.y = 0.12;
       group.add(collider);
 
       this.itemContainer.add(group);
@@ -923,20 +1183,39 @@ export class BlackRoomScene3D {
         g.add(plate);
         break;
       }
-      case 'CYLINDER_SPIN': {
-        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.14, 12), accentMat);
-        cyl.position.y = 0.05;
-        g.add(cyl);
+      case 'REVERSE_MAGNET': {
+        const mag = this.createMagnetMesh();
+        mag.position.y = 0.06;
+        g.add(mag);
         break;
       }
-      case 'BURNER_PHONE': {
-        const body = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.19, 0.03), steelMat);
-        body.position.y = 0.06;
-        const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.075, 0.11), accentMat);
-        screen.position.set(0, 0.08, 0.017);
-        const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.08, 6), steelMat);
-        ant.position.set(0.035, 0.18, 0);
-        g.add(body, screen, ant);
+      case 'FAKE_PAINT': {
+        const can = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.2, 12), accentMat);
+        can.position.y = 0.05;
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.065, 0.06, 12), steelMat);
+        cap.position.y = 0.17;
+        g.add(can, cap);
+        break;
+      }
+      case 'RIGGED_DICE': {
+        const die1 = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.13), accentMat);
+        die1.position.set(-0.06, 0.06, 0);
+        die1.rotation.set(0.4, 0.5, 0.2);
+        const die2 = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.11), steelMat);
+        die2.position.set(0.09, 0.04, 0.04);
+        die2.rotation.set(0.2, 0.9, 0.5);
+        g.add(die1, die2);
+        break;
+      }
+      case 'PANIC_BUTTON': {
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.07, 0.2), steelMat);
+        base.position.y = 0.01;
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(0.09, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+          accentMat,
+        );
+        dome.position.y = 0.045;
+        g.add(base, dome);
         break;
       }
     }
@@ -945,7 +1224,7 @@ export class BlackRoomScene3D {
 
   private showShellInspectionTray(batch: ShellType[]): void {
     this.shellDisplayGroup.clear();
-    this.shellDisplayTimer = 2.1;
+    this.shellDisplayTimer = 1.9;
 
     const sorted = [...batch].sort((a, b) => (a === b ? 0 : a === 'LIVE' ? -1 : 1));
     const spacing = 0.24;
@@ -954,7 +1233,7 @@ export class BlackRoomScene3D {
     for (let i = 0; i < sorted.length; i += 1) {
       const shell = sorted[i];
       const casing = this.createShellMesh(shell);
-      casing.position.set(startX + i * spacing, TABLE_Y + 0.32, 0.72);
+      casing.position.set(startX + i * spacing, TABLE_Y + 0.34, 0.85);
       casing.rotation.x = 0.25;
       this.shellDisplayGroup.add(casing);
     }
@@ -978,7 +1257,7 @@ export class BlackRoomScene3D {
 
   private spawnEjectedShell(shell: ShellType): void {
     const mesh = this.createShellMesh(shell);
-    mesh.position.set(0, TABLE_Y + 0.32, 0);
+    mesh.position.set(0, TABLE_Y + 0.36, 0);
     this.fxContainer.add(mesh);
 
     const angle = this.revolverCurrentYaw + Math.PI / 2 + (Math.random() - 0.5) * 0.5;
@@ -986,7 +1265,7 @@ export class BlackRoomScene3D {
       mesh,
       velocity: new THREE.Vector3(Math.sin(angle) * 2.1, 2.2 + Math.random() * 0.6, Math.cos(angle) * 2.1),
       rotVel: new THREE.Vector3(9 + Math.random() * 6, 6, 8),
-      life: 3.0,
+      life: 2.8,
     });
   }
 
@@ -1014,13 +1293,14 @@ export class BlackRoomScene3D {
     if (!target || !this.lastState) return;
 
     const { worldPos } = this.getSeatPosition(target.seatIndex, this.lastState.players.length);
-    // Compute yaw so +Z barrel faces target position
     const yaw = Math.atan2(worldPos.x, worldPos.z);
     this.revolverTargetYaw = yaw;
-    this.revolverTargetLift = 0.34;
+    this.revolverTargetLift = 0.32;
     this.hammerCockAmount = 1.0;
+    this.laserActive = true;
 
     if (target.isBot) {
+      this.triggerBotAnim(target.id, 'cower', 1.6);
       this.cameraDirector.focusOnPoint(worldPos);
     } else {
       this.cameraDirector.setMode('FOCUS_REVOLVER');
@@ -1029,41 +1309,67 @@ export class BlackRoomScene3D {
 
   private syncStateVisuals(state: GameStateDTO): void {
     this.lastState = state;
-    if (this.seatRigs.size !== state.players.filter((p) => p.isBot).length) {
-      this.rebuildSeats(state);
+    const botCount = state.players.filter((p) => p.isBot).length;
+    if (this.seatRigs.size !== botCount || this.seatRigs.has('preview-1')) {
+      this.rebuildSeats(state.players);
     }
 
-    // Update human 3D item totems
+    const inLobbyOrOver = state.phase === 'LOBBY' || state.phase === 'GAME_OVER';
+    this.dealPlaqueGroup.visible = inLobbyOrOver;
+
     const human = state.players[0];
     if (human) {
       this.rebuildPlayerItemTotems(human);
+      this.playerMagnetProp.visible = human.reverseMagnet && !human.eliminated;
+
+      // Update Diegetic 3D Player Score & HP Badge right on the felt!
+      if (!inLobbyOrOver) {
+        const hs = calculateHandScore(human.cards);
+        const hpHearts = '♥'.repeat(Math.max(0, human.hp)) + '♡'.repeat(Math.max(0, human.maxHp - human.hp));
+        const scoreTitle = human.busted ? `BUST ${hs.total}` : hs.hasJoker ? 'JOKER 21' : `HAND ${hs.total}`;
+        const badgeColor = human.busted ? '#ef4444' : hs.total === 21 ? '#22c55e' : '#38bdf8';
+        updateFloatingLabel(this.playerScoreLabel, scoreTitle, `HP ${hpHearts}`, badgeColor);
+        this.playerScoreLabel.sprite.visible = true;
+      } else {
+        this.playerScoreLabel.sprite.visible = false;
+      }
     }
 
-    // Update barrel sawed-off visual if any active shooter is sawed
     const anySawed = state.players.some((p) => !p.eliminated && p.sawed);
     this.barrelExtension.visible = !anySawed;
 
-    // Update bot status props (armor halo, cuffs, eliminated slump)
     for (const player of state.players) {
       const rig = this.seatRigs.get(player.id);
       if (!rig) continue;
       rig.armorHalo.visible = player.armor && !player.eliminated;
+      rig.magnetProp.visible = player.reverseMagnet && !player.eliminated;
       rig.cuffProp.visible = player.handcuffed && !player.eliminated;
-      rig.avatarGroup.rotation.x = player.eliminated ? 0.85 : 0;
-      rig.avatarGroup.position.y = player.eliminated ? -0.35 : 0;
       rig.eyeLeft.visible = !player.eliminated;
       rig.eyeRight.visible = !player.eliminated;
     }
 
     if (state.phase !== 'TARGET_SELECT') {
       this.validTargetIds.clear();
+      this.canShootSelf = false;
+      this.selfShotGroup.visible = false;
     }
+
+    // Show 3D HIT / STAND floating labels ONLY during Player 1's active turn!
+    const isHumanTurn =
+      state.phase === 'PLAYER_TURN' &&
+      state.players[state.currentTurnIndex]?.id === 'human' &&
+      !human?.eliminated &&
+      !human?.stood &&
+      !human?.busted;
+    this.hitLabel.sprite.visible = Boolean(isHumanTurn);
+    this.standLabel.sprite.visible = Boolean(isHumanTurn);
   }
 
   private bindEngineEvents(): void {
     this.unsubs.push(
       this.engine.events.on('GAME_INITIALIZED', ({ state }) => {
-        this.rebuildSeats(state);
+        this.dealPlaqueGroup.visible = false;
+        this.rebuildSeats(state.players);
         this.clearAllCards();
         this.syncStateVisuals(state);
       }),
@@ -1071,7 +1377,8 @@ export class BlackRoomScene3D {
 
     this.unsubs.push(
       this.engine.events.on('GAME_RESTORED', ({ state }) => {
-        this.rebuildSeats(state);
+        this.dealPlaqueGroup.visible = false;
+        this.rebuildSeats(state.players);
         this.clearAllCards();
         for (const p of state.players) {
           p.cards.forEach((c, idx) => this.spawnDealtCard(p.id, c, idx, state.players.length));
@@ -1085,6 +1392,7 @@ export class BlackRoomScene3D {
         this.clearAllCards();
         this.revolverTargetLift = 0.08;
         this.hammerCockAmount = 0;
+        this.laserActive = false;
         this.cameraDirector.setMode('FOCUS_REVOLVER');
         this.syncStateVisuals(state);
       }),
@@ -1109,8 +1417,9 @@ export class BlackRoomScene3D {
       this.engine.events.on('TURN_STARTED', ({ player }) => {
         this.shellDisplayGroup.clear();
         this.shellDisplayTimer = 0;
-        this.revolverTargetLift = 0.05;
+        this.revolverTargetLift = 0.08;
         this.hammerCockAmount = 0;
+        this.laserActive = false;
         if (player.isBot) {
           const rig = this.seatRigs.get(player.id);
           if (rig) this.cameraDirector.focusOnPoint(rig.worldPos);
@@ -1122,41 +1431,57 @@ export class BlackRoomScene3D {
 
     this.unsubs.push(
       this.engine.events.on('ITEM_USED', ({ itemId, ejectedShell }) => {
-        if (itemId === 'CYLINDER_SPIN') {
-          this.cylinderSpinVel = 22.0;
-          this.cameraDirector.setMode('FOCUS_REVOLVER');
-        } else if (itemId === 'MAGNIFIER') {
+        if (itemId === 'MAGNIFIER') {
           this.cameraDirector.setMode('FOCUS_REVOLVER');
         } else if (itemId === 'BEER' && ejectedShell) {
           this.spawnEjectedShell(ejectedShell);
         } else if (itemId === 'SAW') {
           this.barrelExtension.visible = false;
-          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.3, 0.3), '#f97316', 24);
-          this.cameraDirector.addTrauma(0.25);
+          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.34, 0.3), '#f97316', 24);
+          this.cameraDirector.addTrauma(0.22);
         } else if (itemId === 'INVERTER') {
-          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.25, 0), '#a855f7', 20);
+          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.28, 0), '#a855f7', 22);
+        } else if (itemId === 'FAKE_PAINT') {
+          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.3, 0), '#ec4899', 22);
+        } else if (itemId === 'RIGGED_DICE') {
+          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.28, 0.9), '#14b8a6', 20);
+        } else if (itemId === 'PANIC_BUTTON') {
+          this.cylinderSpinVel = 24.0;
+          this.emergencyPulse = 0.85;
         }
       }),
     );
 
     this.unsubs.push(
-      this.engine.events.on('TARGET_SELECT_REQUIRED', ({ validTargetIds }) => {
+      this.engine.events.on('REVERSE_MAGNET_TRIGGERED', () => {
+        this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.35, 0), '#f43f5e', 30);
+        this.cameraDirector.addTrauma(0.32);
+      }),
+    );
+
+    this.unsubs.push(
+      this.engine.events.on('TARGET_SELECT_REQUIRED', ({ validTargetIds, canShootSelf, purpose }) => {
         this.validTargetIds = new Set(validTargetIds);
+        this.canShootSelf = canShootSelf && purpose === 'TURRET_FIRE';
+        this.selfShotGroup.visible = this.canShootSelf;
         this.revolverTargetLift = 0.28;
+        this.laserActive = true;
         this.cameraDirector.setMode('TABLE_OVERVIEW');
       }),
     );
 
     this.unsubs.push(
       this.engine.events.on('REVOLVER_AIMING', ({ targetId }) => {
+        this.selfShotGroup.visible = false;
         this.aimRevolverAtPlayer(targetId);
       }),
     );
 
     this.unsubs.push(
-      this.engine.events.on('REVOLVER_FIRED', ({ shell, targetId, sawedBonus }) => {
+      this.engine.events.on('REVOLVER_FIRED', ({ shell, targetId, sawedBonus, eliminated }) => {
         this.hammerCockAmount = 0;
-        this.cylinderSpinVel = 6.5;
+        this.laserActive = false;
+        this.cylinderSpinVel = 7.0;
         this.spawnEjectedShell(shell);
 
         if (shell === 'LIVE') {
@@ -1164,11 +1489,26 @@ export class BlackRoomScene3D {
           this.muzzleFlashLife = 0.18;
           this.emergencyPulse = 1.0;
           this.cameraDirector.addTrauma(targetId === 'human' ? 0.95 : sawedBonus ? 0.72 : 0.52);
-          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.42, 0), '#ffaa33', 28);
+          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.44, 0), '#ffaa33', 28);
+          this.triggerBotAnim(targetId, 'hit', 1.4);
         } else {
           this.revolverRecoil = 0.06;
           this.cameraDirector.addTrauma(0.12);
+          if (!eliminated) {
+            this.triggerBotAnim(targetId, 'celebrate', 1.6);
+          }
         }
+      }),
+    );
+
+    this.unsubs.push(
+      this.engine.events.on('GAME_OVER', ({ victory }) => {
+        this.setDealPlaqueText(
+          victory ? 'VICTORY · SURVIVOR' : 'ELIMINATED',
+          'TAP HERE TO PLAY AGAIN',
+          true,
+        );
+        this.cameraDirector.setMode('TABLE_OVERVIEW');
       }),
     );
 
@@ -1183,6 +1523,7 @@ export class BlackRoomScene3D {
     window.addEventListener('resize', this.handleResize);
     this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointerup', this.handlePointerUp);
   }
 
   private handleResize = (): void => {
@@ -1194,18 +1535,51 @@ export class BlackRoomScene3D {
     this.bloomPass.setSize(w, h);
   };
 
-  private handlePointerMove = (e: PointerEvent): void => {
+  private updatePointerFromEvent(e: PointerEvent): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     this.pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    if (e.button !== 0) return;
+    this.isDragging = true;
+    this.dragMoved = false;
+    this.pointerDownPos.set(e.clientX, e.clientY);
+    this.updatePointerFromEvent(e);
+    this.updateRaycastHover();
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (this.isDragging) {
+      const dx = e.clientX - this.pointerDownPos.x;
+      const dy = e.clientY - this.pointerDownPos.y;
+      if (Math.hypot(dx, dy) > 10) {
+        this.dragMoved = true;
+        this.cameraDirector.addDragOffset(-e.movementX * 0.008, e.movementY * 0.006);
+      }
+    }
+    this.updatePointerFromEvent(e);
     this.cameraDirector.setMouseNdc(this.pointer.x, this.pointer.y);
     this.updateRaycastHover();
   };
 
-  private handlePointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0) return;
-    this.handlePointerMove(e);
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (!this.isDragging) return;
+    this.isDragging = false;
+    if (this.dragMoved) return;
 
+    this.updatePointerFromEvent(e);
+    this.updateRaycastHover();
+
+    if (this.hoveredAction === 'DEAL') {
+      this.callbacks.onClickDeal();
+      return;
+    }
+    if (this.hoveredAction === 'SELF_SHOT') {
+      this.callbacks.onClickTarget('human');
+      return;
+    }
     if (this.hoveredSeatId && this.validTargetIds.has(this.hoveredSeatId)) {
       this.callbacks.onClickTarget(this.hoveredSeatId);
       return;
@@ -1229,45 +1603,68 @@ export class BlackRoomScene3D {
     this.hoveredItemIndex = null;
     this.hoveredAction = null;
 
+    // 0. Deal Contract Plaque in Lobby / Game Over
+    if (this.dealPlaqueGroup.visible) {
+      const dealHits = this.raycaster.intersectObject(this.dealPlaqueCollider, false);
+      if (dealHits.length > 0) {
+        this.hoveredAction = 'DEAL';
+        this.renderer.domElement.style.cursor = 'pointer';
+        this.callbacks.onHoverHint('TAP TABLE CONTRACT TO DEAL IN');
+        return;
+      }
+    }
+
     const state = this.lastState;
     if (!state) return;
 
-    // 1. Check Targetable Bot Seats during TARGET_SELECT
-    if (state.phase === 'TARGET_SELECT' && this.validTargetIds.size > 0) {
-      const colliders: THREE.Object3D[] = [];
-      const colliderMap = new Map<THREE.Object3D, SeatRig>();
-      for (const id of this.validTargetIds) {
-        const rig = this.seatRigs.get(id);
-        if (rig) {
-          colliders.push(rig.hitCollider);
-          colliderMap.set(rig.hitCollider, rig);
+    // 1. Target Selection (3D Self-Shot Token + 3D Opponent Silhouettes)
+    if (state.phase === 'TARGET_SELECT') {
+      if (this.canShootSelf && this.selfShotGroup.visible) {
+        const selfHits = this.raycaster.intersectObject(this.selfShotCollider, false);
+        if (selfHits.length > 0) {
+          this.hoveredAction = 'SELF_SHOT';
+          this.revolverTargetYaw = 0; // Point straight at player!
+          this.renderer.domElement.style.cursor = 'crosshair';
+          this.callbacks.onHoverHint('SELF-SHOT GAMBLE — BLANK GRANTS EXTRA SHOT + BONUS DAMAGE!');
+          return;
         }
       }
-      const hits = this.raycaster.intersectObjects(colliders, false);
-      if (hits.length > 0) {
-        const rig = colliderMap.get(hits[0].object);
-        if (rig) {
-          this.hoveredSeatId = rig.playerId;
-          // Aim the 3D revolver live toward the hovered target!
-          const yaw = Math.atan2(rig.worldPos.x, rig.worldPos.z);
-          this.revolverTargetYaw = yaw;
-          this.renderer.domElement.style.cursor = 'crosshair';
-          const player = this.engine.getPlayerById(rig.playerId);
-          this.callbacks.onHoverHint(
-            state.pendingTargetPurpose === 'HANDCUFFS'
-              ? `CLICK TO HANDCUFF ${player?.name ?? ''}`
-              : `CLICK TO AIM & FIRE AT ${player?.name ?? ''}`,
-          );
-          return;
+
+      if (this.validTargetIds.size > 0) {
+        const colliders: THREE.Object3D[] = [];
+        const colliderMap = new Map<THREE.Object3D, SeatRig>();
+        for (const id of this.validTargetIds) {
+          const rig = this.seatRigs.get(id);
+          if (rig) {
+            colliders.push(rig.hitCollider);
+            colliderMap.set(rig.hitCollider, rig);
+          }
+        }
+        const hits = this.raycaster.intersectObjects(colliders, false);
+        if (hits.length > 0) {
+          const rig = colliderMap.get(hits[0].object);
+          if (rig) {
+            this.hoveredSeatId = rig.playerId;
+            this.revolverTargetYaw = Math.atan2(rig.worldPos.x, rig.worldPos.z);
+            this.renderer.domElement.style.cursor = 'crosshair';
+            const player = this.engine.getPlayerById(rig.playerId);
+            this.callbacks.onHoverHint(
+              state.pendingTargetPurpose === 'HANDCUFFS'
+                ? `TAP TO CUFF ${player?.name ?? ''}`
+                : `TAP TO FIRE TURRET AT ${player?.name ?? ''}`,
+            );
+            return;
+          }
         }
       }
     }
 
-    // 2. Check Player 1's interactive 3D props during human turn
-    const isHumanTurn =
-      state.phase === 'PLAYER_TURN' && state.players[state.currentTurnIndex]?.id === 'human';
+    // 2. Player 1's 3D Table Items (usable on Player Turn AND during Turret Target Select!)
+    const canUseItems =
+      (state.phase === 'PLAYER_TURN' && state.players[state.currentTurnIndex]?.id === 'human') ||
+      (state.phase === 'TARGET_SELECT' && state.pendingTargetPurpose === 'TURRET_FIRE' && state.turretControllerId === 'human');
 
-    if (isHumanTurn) {
+    if (canUseItems && this.itemTotems.length > 0) {
       const itemColliders = this.itemTotems.map((t) => t.collider);
       const itemHits = this.raycaster.intersectObjects(itemColliders, false);
       if (itemHits.length > 0) {
@@ -1276,11 +1673,17 @@ export class BlackRoomScene3D {
           this.hoveredItemIndex = totem.itemIndex;
           this.renderer.domElement.style.cursor = 'pointer';
           const meta = ITEM_CATALOG[totem.itemId];
-          this.callbacks.onHoverHint(`[CLICK] USE ${meta.name.toUpperCase()} — ${meta.description}`);
+          this.callbacks.onHoverHint(`${meta.icon} ${meta.name.toUpperCase()} — ${meta.description}`);
           return;
         }
       }
+    }
 
+    // 3. 3D Card Shoe (HIT) & 3D Brass Bell (STAND) during human turn
+    const isHumanTurn =
+      state.phase === 'PLAYER_TURN' && state.players[state.currentTurnIndex]?.id === 'human';
+
+    if (isHumanTurn) {
       const propHits = this.raycaster.intersectObjects(
         [this.cardShoeCollider, this.standBellCollider],
         false,
@@ -1289,19 +1692,19 @@ export class BlackRoomScene3D {
         if (propHits[0].object === this.cardShoeCollider) {
           this.hoveredAction = 'HIT';
           this.renderer.domElement.style.cursor = 'pointer';
-          this.callbacks.onHoverHint('[CLICK 3D CARD SHOE] HIT — DRAW NEXT BLACKJACK CARD');
+          this.callbacks.onHoverHint('HIT — DRAW NEXT CARD FROM THE 3D SHOE');
           return;
         }
         if (propHits[0].object === this.standBellCollider) {
           this.hoveredAction = 'STAND';
           this.renderer.domElement.style.cursor = 'pointer';
-          this.callbacks.onHoverHint('[CLICK 3D BRASS BELL] STAND — LOCK IN HAND FOR SHOWDOWN');
+          this.callbacks.onHoverHint('STAND — LOCK IN YOUR HAND FOR TURRET CONTROL');
           return;
         }
       }
     }
 
-    this.renderer.domElement.style.cursor = 'default';
+    this.renderer.domElement.style.cursor = 'grab';
     this.callbacks.onHoverHint(null);
   }
 
@@ -1317,18 +1720,17 @@ export class BlackRoomScene3D {
   }
 
   private updateScene(dt: number, elapsed: number): void {
-    // 1. Camera & post-shader uniforms
     this.cameraDirector.update(dt, elapsed);
     this.crtPass.uniforms.uTime.value = elapsed;
     this.crtPass.uniforms.uTrauma.value = this.cameraDirector.getTrauma();
 
-    // 2. Swinging overhead industrial pendant lamp & subtle flicker
+    // Swinging industrial lamp
     this.pendantPivot.rotation.z = Math.sin(elapsed * 0.85) * 0.055;
     this.pendantPivot.rotation.x = Math.cos(elapsed * 0.62) * 0.032;
     const flicker = Math.sin(elapsed * 31.0) > 0.96 ? 0.88 : 1.0;
     this.mainSpotLight.intensity = 46 * flicker;
 
-    // 3. Emergency crimson pulse & muzzle flash decay
+    // Emergency crimson pulse & muzzle flash
     if (this.emergencyPulse > 0) {
       this.emergencyPulse = Math.max(0, this.emergencyPulse - dt * 1.6);
       this.emergencyLight.intensity = this.emergencyPulse * 14;
@@ -1347,7 +1749,7 @@ export class BlackRoomScene3D {
       (this.muzzleCone.material as THREE.MeshBasicMaterial).opacity = 0;
     }
 
-    // 4. Floating dust particles drift
+    // Dust drift
     const dustPos = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < dustPos.count; i += 1) {
       let y = dustPos.getY(i) + dt * 0.08;
@@ -1356,7 +1758,12 @@ export class BlackRoomScene3D {
     }
     dustPos.needsUpdate = true;
 
-    // 5. Revolver smooth aim rotation, lift, recoil kickback, cylinder spin & hammer cock
+    // Automated turret idle sweep in lobby, or target lock during game
+    if (!this.lastState || this.lastState.phase === 'LOBBY') {
+      this.revolverTargetYaw = Math.sin(elapsed * 0.55) * 1.1;
+      this.laserActive = true;
+    }
+
     let yawDiff = this.revolverTargetYaw - this.revolverCurrentYaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
@@ -1366,45 +1773,63 @@ export class BlackRoomScene3D {
     this.revolverCurrentLift += (this.revolverTargetLift - this.revolverCurrentLift) * Math.min(1, dt * 6.5);
     this.revolverRecoil = Math.max(0, this.revolverRecoil - dt * 2.4);
 
-    this.revolverPivot.position.y = TABLE_Y + 0.14 + this.revolverCurrentLift;
+    this.revolverPivot.position.y = TABLE_Y + 0.16 + this.revolverCurrentLift;
     this.revolverBody.position.z = -this.revolverRecoil * 0.35;
     this.revolverBody.rotation.x = -this.revolverRecoil * 0.85;
-    this.revolverBody.rotation.z = THREE.MathUtils.lerp(0.22, 0, Math.min(1, this.revolverCurrentLift * 3.5));
+
+    // Turret base ring & laser sight glow
+    const laserMat = this.laserBeam.material as THREE.MeshBasicMaterial;
+    laserMat.opacity = this.laserActive ? 0.55 + Math.sin(elapsed * 18) * 0.2 : 0.0;
+    (this.turretRing.material as THREE.MeshBasicMaterial).opacity = this.laserActive
+      ? 0.65 + Math.sin(elapsed * 8) * 0.25
+      : 0.22;
 
     if (this.cylinderSpinVel > 0.05) {
       this.cylinderGroup.rotation.z += this.cylinderSpinVel * dt;
       this.cylinderSpinVel *= Math.exp(-dt * 3.2);
     }
-    this.hammerMesh.rotation.x = THREE.MathUtils.lerp(this.hammerMesh.rotation.x, -this.hammerCockAmount * 0.65, dt * 10);
+    this.hammerMesh.rotation.x = THREE.MathUtils.lerp(
+      this.hammerMesh.rotation.x,
+      -this.hammerCockAmount * 0.65,
+      dt * 10,
+    );
 
-    // 6. Shell inspection tray animation
+    // Floating 3D Deal Plaque & Self-Shot token gentle bob
+    if (this.dealPlaqueGroup.visible) {
+      this.dealPlaqueLabel.sprite.position.y = 0.46 + Math.sin(elapsed * 2.6) * 0.04;
+    }
+    if (this.selfShotGroup.visible) {
+      this.selfShotGroup.position.y = TABLE_Y + 0.1 + Math.sin(elapsed * 4.0) * 0.035;
+    }
+
+    // Shell inspection tray
     if (this.shellDisplayTimer > 0) {
       this.shellDisplayTimer -= dt;
       this.shellDisplayGroup.children.forEach((child, i) => {
         child.rotation.y = elapsed * 2.2 + i * 0.5;
-        child.position.y = TABLE_Y + 0.32 + Math.sin(elapsed * 4 + i) * 0.04;
+        child.position.y = TABLE_Y + 0.34 + Math.sin(elapsed * 4 + i) * 0.04;
       });
       if (this.shellDisplayTimer <= 0) {
         this.shellDisplayGroup.clear();
       }
     }
 
-    // 7. Flying 3D dealt playing cards
+    // Flying 3D dealt cards
     for (let i = this.flyingCards.length - 1; i >= 0; i -= 1) {
       const fc = this.flyingCards[i];
-      fc.progress = Math.min(1, fc.progress + dt * 3.2);
+      fc.progress = Math.min(1, fc.progress + dt * 3.4);
       const t = 1 - Math.pow(1 - fc.progress, 3);
       fc.mesh.position.lerpVectors(fc.startPos, fc.endPos, t);
       fc.mesh.position.y += Math.sin(t * Math.PI) * 0.42;
       fc.mesh.rotation.y = fc.endRotY * t;
-      fc.mesh.rotation.z = Math.PI * (1 - t); // Flip face-up in midair!
+      fc.mesh.rotation.z = Math.PI * (1 - t);
       if (fc.progress >= 1) {
         fc.mesh.rotation.z = 0;
         this.flyingCards.splice(i, 1);
       }
     }
 
-    // 8. Ejected brass shell physics
+    // Ejected shell casings
     for (let i = this.ejectedShells.length - 1; i >= 0; i -= 1) {
       const es = this.ejectedShells[i];
       es.life -= dt;
@@ -1413,8 +1838,8 @@ export class BlackRoomScene3D {
       es.mesh.rotation.x += es.rotVel.x * dt;
       es.mesh.rotation.y += es.rotVel.y * dt;
       es.mesh.rotation.z += es.rotVel.z * dt;
-      if (es.mesh.position.y < TABLE_Y + 0.05) {
-        es.mesh.position.y = TABLE_Y + 0.05;
+      if (es.mesh.position.y < TABLE_Y + 0.06) {
+        es.mesh.position.y = TABLE_Y + 0.06;
         es.velocity.y *= -0.35;
         es.velocity.x *= 0.65;
         es.velocity.z *= 0.65;
@@ -1426,7 +1851,7 @@ export class BlackRoomScene3D {
       }
     }
 
-    // 9. Sparks physics
+    // Sparks
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
       const sp = this.sparks[i];
       sp.life -= dt;
@@ -1439,30 +1864,30 @@ export class BlackRoomScene3D {
       }
     }
 
-    // 10. Interactive 3D Item Totems hover levitation
+    // Interactive 3D Item Totems
     for (const totem of this.itemTotems) {
       const isHover = this.hoveredItemIndex === totem.itemIndex;
-      const desiredY = totem.baseY + (isHover ? 0.14 : Math.sin(elapsed * 2.2 + totem.itemIndex) * 0.02);
+      const desiredY = totem.baseY + (isHover ? 0.14 : Math.sin(elapsed * 2.4 + totem.itemIndex) * 0.025);
       totem.group.position.y += (desiredY - totem.group.position.y) * Math.min(1, dt * 10);
-      totem.group.rotation.y += dt * (isHover ? 2.6 : 0.7);
+      totem.group.children[0].rotation.y += dt * (isHover ? 2.8 : 0.75);
     }
 
-    // 11. Interactive Card Shoe & Stand Bell glow pulses
+    // Card Shoe & Stand Bell glow pulses
     const isHumanTurn =
       this.lastState?.phase === 'PLAYER_TURN' &&
       this.lastState.players[this.lastState.currentTurnIndex]?.id === 'human';
     (this.cardShoeGlow.material as THREE.MeshBasicMaterial).opacity = isHumanTurn
       ? this.hoveredAction === 'HIT'
-        ? 0.92
-        : 0.35 + Math.sin(elapsed * 3.5) * 0.15
-      : 0.06;
+        ? 0.95
+        : 0.42 + Math.sin(elapsed * 3.8) * 0.18
+      : 0.05;
     (this.standBellGlow.material as THREE.MeshBasicMaterial).opacity = isHumanTurn
       ? this.hoveredAction === 'STAND'
-        ? 0.92
-        : 0.35 + Math.sin(elapsed * 3.5 + 1.2) * 0.15
-      : 0.06;
+        ? 0.95
+        : 0.42 + Math.sin(elapsed * 3.8 + 1.2) * 0.18
+      : 0.05;
 
-    // 12. Bot avatars panic tremor, target rings & live CRT monitor ECG updates (15 Hz)
+    // Reactive 3D Opponent Animations (cowering under table, celebrating, hit recoil) + Live CRT Monitors
     this.monitorTimer += dt;
     const shouldRefreshMonitors = this.monitorTimer >= 0.065;
     if (shouldRefreshMonitors) this.monitorTimer = 0;
@@ -1473,17 +1898,45 @@ export class BlackRoomScene3D {
         const rig = this.seatRigs.get(player.id);
         if (!rig) continue;
 
-        if (player.panic && !player.eliminated) {
-          rig.avatarGroup.position.x = Math.sin(elapsed * 42 + player.seatIndex) * 0.025;
-        } else {
+        if (rig.animTimer > 0) {
+          rig.animTimer -= dt;
+          if (rig.animTimer <= 0) rig.animState = 'idle';
+        }
+
+        if (player.eliminated) {
+          rig.avatarGroup.rotation.x = THREE.MathUtils.lerp(rig.avatarGroup.rotation.x, 0.92, dt * 5);
+          rig.avatarGroup.position.y = THREE.MathUtils.lerp(rig.avatarGroup.position.y, -0.45, dt * 5);
           rig.avatarGroup.position.x = 0;
+        } else if (rig.animState === 'cower') {
+          // Funny duck behind the table rim while shaking!
+          rig.avatarGroup.position.y = THREE.MathUtils.lerp(rig.avatarGroup.position.y, -0.52, dt * 9);
+          rig.avatarGroup.position.x = Math.sin(elapsed * 54 + player.seatIndex) * 0.045;
+          rig.avatarGroup.rotation.x = THREE.MathUtils.lerp(rig.avatarGroup.rotation.x, 0.25, dt * 8);
+        } else if (rig.animState === 'celebrate') {
+          // Happy bounce!
+          rig.avatarGroup.position.y = Math.abs(Math.sin(elapsed * 11)) * 0.24;
+          rig.avatarGroup.rotation.z = Math.sin(elapsed * 11) * 0.12;
+          rig.avatarGroup.rotation.x = 0;
+        } else if (rig.animState === 'hit') {
+          // Violent backward slam!
+          rig.avatarGroup.rotation.x = THREE.MathUtils.lerp(rig.avatarGroup.rotation.x, -0.48, dt * 10);
+          rig.avatarGroup.position.x = Math.sin(elapsed * 60) * 0.06;
+        } else {
+          rig.avatarGroup.position.y = THREE.MathUtils.lerp(
+            rig.avatarGroup.position.y,
+            Math.sin(elapsed * 1.8 + player.seatIndex) * 0.025,
+            dt * 6,
+          );
+          rig.avatarGroup.rotation.x = THREE.MathUtils.lerp(rig.avatarGroup.rotation.x, 0, dt * 6);
+          rig.avatarGroup.rotation.z = THREE.MathUtils.lerp(rig.avatarGroup.rotation.z, 0, dt * 6);
+          rig.avatarGroup.position.x = player.panic ? Math.sin(elapsed * 42 + player.seatIndex) * 0.025 : 0;
         }
 
         const isTargetable = this.validTargetIds.has(player.id);
         const isHover = this.hoveredSeatId === player.id;
         const ringMat = rig.targetRing.material as THREE.MeshBasicMaterial;
-        ringMat.opacity = isTargetable ? (isHover ? 0.95 : 0.45 + Math.sin(elapsed * 6) * 0.25) : 0;
-        rig.targetRing.scale.setScalar(isHover ? 1.15 : 1.0);
+        ringMat.opacity = isTargetable ? (isHover ? 0.95 : 0.48 + Math.sin(elapsed * 6) * 0.28) : 0;
+        rig.targetRing.scale.setScalar(isHover ? 1.18 : 1.0);
 
         if (rig.armorHalo.visible) {
           rig.armorHalo.rotation.z = elapsed * 1.4;
@@ -1494,6 +1947,8 @@ export class BlackRoomScene3D {
             rig.monitorSurface,
             player,
             player.id === activeId && this.lastState.phase === 'PLAYER_TURN',
+            player.id === this.lastState.turretControllerId &&
+              (this.lastState.phase === 'TURRET_CONTROL' || this.lastState.phase === 'TARGET_SELECT'),
             isTargetable,
             isHover,
             elapsed,
@@ -1508,6 +1963,7 @@ export class BlackRoomScene3D {
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointerup', this.handlePointerUp);
     for (const unsub of this.unsubs) unsub();
     this.renderer.dispose();
   }

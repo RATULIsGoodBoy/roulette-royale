@@ -1,26 +1,34 @@
 import { calculateHandScore, GameEngine } from './GameEngine.ts';
-import type { BotArchetype, ItemId, PlayerState } from './Types.ts';
+import type { BotArchetype, BotReactionMood, ItemId, PlayerState } from './Types.ts';
 
-const DIALOGUE_LINES: Record<BotArchetype, { calm: string[]; panic: string[]; taunt: string[] }> = {
+const DIALOGUE_LINES: Record<BotArchetype, Record<'calm' | 'panic' | 'taunt' | 'cower' | 'celebrate', string[]>> = {
   AGGRESSIVE: {
-    calm: ['Deal it fast. I smell blood.', 'Raise the stakes. Pull the hammer.', 'No mercy at this table.'],
-    panic: ['One bullet left? Bring it!', 'My hands aren’t shaking. Yours are!', 'All in. Do or die!'],
-    taunt: ['Check your pulse, debtor.', 'You’re sitting on dead cards.', 'Sawed-off says goodnight.'],
+    calm: ['Deal faster! I want the turret!', 'No mercy in this circle.'],
+    panic: ['One HP? Bring it on!', 'My hands aren’t shaking, yours are!'],
+    taunt: ['Laser’s on your forehead, pal.', 'Hope you brought Riot Armor!'],
+    cower: ['HEY! Watch that barrel!', 'Don’t even think about pulling it!'],
+    celebrate: ['HAHA! Pure steel nerves!', 'CLICK! My turn to hunt!'],
   },
   TACTICAL: {
-    calm: ['Odds are 60/40. Calculating.', 'Card count favors a stand.', 'Every shell tells a story.'],
-    panic: ['Variance is unacceptable...', 'Recalculating survival margin.', 'Must optimize the chamber.'],
-    taunt: ['Statistically, you’re already dead.', 'Predictable move.', 'I tracked every shell.'],
+    calm: ['Calculating turret odds...', 'Card math favors a hold.'],
+    panic: ['Survival margin critical!', 'Recalculating chamber probability...'],
+    taunt: ['Statistically, you’re finished.', 'I counted every brass casing.'],
+    cower: ['Wait—that trajectory is suboptimal!', 'Ducking behind the felt!'],
+    celebrate: ['Exactly as calculated.', 'Optimal outcome achieved!'],
   },
   CAUTIOUS: {
-    calm: ['Play it safe. Stay breathing.', 'I’ll hold right here.', 'Let the reckless ones bleed.'],
-    panic: ['God... please be a blank...', 'Don’t aim that thing at me!', 'I just want out of this room!'],
-    taunt: ['Greed kills faster than lead.', 'Should have stood.', 'Patience wins the Black Room.'],
+    calm: ['Staying quiet. Staying alive.', 'I’ll hold right here...'],
+    panic: ['Please be a blank... please!', 'I just want out of this room!'],
+    taunt: ['Greed triggers the turret!', 'Patience beats brass.'],
+    cower: ['NOT ME! AIM AT SOMEONE ELSE!', '*ducks under table* NOPE NOPE NOPE!'],
+    celebrate: ['*exhales* Still breathing!!', 'Thank goodness for blanks!'],
   },
   HIGH_ROLLER: {
-    calm: ['Style over survival, darling.', 'Let’s make this interesting.', 'House always blinks first.'],
-    panic: ['Double or nothing, baby!', 'Not how I planned to cash out!', 'Spin it! Fortune loves madness!'],
-    taunt: ['Nice try, amateur.', 'Watch how a pro handles brass.', 'Your debt is my entertainment.'],
+    calm: ['Let’s make this table chaotic!', 'Style over survival, baby!'],
+    panic: ['Double or nothing, let’s spin!', 'Fortune loves absolute madness!'],
+    taunt: ['Watch a pro work the laser!', 'Say cheese for the turret!'],
+    cower: ['Whoa, careful with the suit!', 'Easy with that red dot, darling!'],
+    celebrate: ['WOOHOO! Extra shot, baby!', 'Too slick to click!'],
   },
 };
 
@@ -33,7 +41,7 @@ export class BotAI {
 
   constructor(engine: GameEngine, options?: { actionDelayMs?: number; rng?: () => number }) {
     this.engine = engine;
-    this.actionDelayMs = options?.actionDelayMs ?? 950;
+    this.actionDelayMs = options?.actionDelayMs ?? 900;
     this.rng = options?.rng ?? Math.random;
     this.bindEvents();
   }
@@ -47,9 +55,26 @@ export class BotAI {
     );
 
     this.unsubs.push(
-      this.engine.events.on('SHOWDOWN_BOT_STEP', ({ shooter }) => {
-        if (!shooter.isBot) return;
-        this.scheduleShowdownTarget(shooter.id);
+      this.engine.events.on('TURRET_BOT_DECISION', ({ controllerId, canShootSelf }) => {
+        this.scheduleTurretDecision(controllerId, canShootSelf);
+      }),
+    );
+
+    this.unsubs.push(
+      this.engine.events.on('REVOLVER_AIMING', ({ targetId, isSelfShot }) => {
+        const target = this.engine.getPlayerById(targetId);
+        if (target && target.isBot && !isSelfShot) {
+          this.emitBark(target, 'cower');
+        }
+      }),
+    );
+
+    this.unsubs.push(
+      this.engine.events.on('REVOLVER_FIRED', ({ targetId, shell, eliminated }) => {
+        const target = this.engine.getPlayerById(targetId);
+        if (target && target.isBot && !eliminated && shell === 'BLANK') {
+          this.emitBark(target, 'celebrate');
+        }
       }),
     );
   }
@@ -73,9 +98,11 @@ export class BotAI {
     this.timers.add(id);
   }
 
-  private emitBark(bot: PlayerState, mood: 'calm' | 'panic' | 'taunt'): void {
-    if (this.rng() > 0.55 && mood === 'calm') return;
-    const pool = DIALOGUE_LINES[bot.archetype][mood];
+  private emitBark(bot: PlayerState, mood: BotReactionMood): void {
+    const key = mood === 'hit' || mood === 'dead' ? 'panic' : mood;
+    const pool = DIALOGUE_LINES[bot.archetype][key];
+    if (!pool || pool.length === 0) return;
+    if (mood === 'calm' && this.rng() > 0.45) return;
     const text = pool[Math.floor(this.rng() * pool.length)];
     this.engine.events.emit('BOT_DIALOGUE', {
       playerId: bot.id,
@@ -89,7 +116,7 @@ export class BotAI {
     const bot = this.engine.getPlayerById(botId);
     if (!bot || bot.eliminated || bot.stood || bot.busted) return;
 
-    const delay = bot.panic ? Math.round(this.actionDelayMs * 0.65) : this.actionDelayMs;
+    const delay = bot.panic ? Math.round(this.actionDelayMs * 0.7) : this.actionDelayMs;
     this.schedule(() => this.takeTurnAction(botId), delay);
   }
 
@@ -102,35 +129,33 @@ export class BotAI {
     const shellCounts = this.engine.getShellCounts();
     const liveProb = shellCounts.total > 0 ? shellCounts.live / shellCounts.total : 0.5;
 
-    // Step 1: Consider using a tactical item (up to 2 per turn)
+    // 1. Deploy tactical / chaotic items smartly
     if (bot.itemsUsedThisTurn < 2 && bot.inventory.length > 0) {
-      const itemMove = this.chooseItemMove(bot, score, liveProb);
+      const itemMove = this.chooseTurnItem(bot, score, liveProb);
       if (itemMove) {
         const used = this.engine.useItem(bot.id, itemMove.index, itemMove.targetId);
         if (used) {
           this.emitBark(bot, bot.panic ? 'panic' : 'taunt');
-          // Continue turn after brief pause for 3D item animation
-          this.schedule(() => this.takeTurnAction(bot.id), Math.round(this.actionDelayMs * 0.8));
+          if (this.engine.phase === 'PLAYER_TURN' && this.engine.getCurrentPlayer()?.id === bot.id) {
+            this.schedule(() => this.takeTurnAction(bot.id), Math.round(this.actionDelayMs * 0.85));
+          }
           return;
         }
       }
     }
 
-    // Step 2: Decide HIT vs STAND based on archetype, HP panic, tilt, and card score
+    // 2. Hit or Stand decision
     let threshold = 17;
     if (bot.panic) {
-      if (bot.archetype === 'AGGRESSIVE') threshold = this.rng() > 0.45 ? 19 : 14;
-      else if (bot.archetype === 'CAUTIOUS') threshold = 13;
-      else if (bot.archetype === 'HIGH_ROLLER') threshold = 18;
-      else threshold = 17;
+      threshold = bot.archetype === 'CAUTIOUS' ? 14 : bot.archetype === 'AGGRESSIVE' ? 19 : 17;
       this.emitBark(bot, 'panic');
     } else {
       switch (bot.archetype) {
         case 'AGGRESSIVE':
-          threshold = bot.tilt ? 19 : 18;
+          threshold = 18;
           break;
         case 'TACTICAL':
-          threshold = liveProb >= 0.6 ? 17 : 16;
+          threshold = liveProb >= 0.55 ? 16 : 17;
           break;
         case 'CAUTIOUS':
           threshold = 15;
@@ -142,18 +167,6 @@ export class BotAI {
       this.emitBark(bot, 'calm');
     }
 
-    // Respect Burner Phone shoe intel if available!
-    if (bot.knownNextCard) {
-      const simulated = calculateHandScore([...bot.cards, bot.knownNextCard]).total;
-      if (simulated <= 21) {
-        this.engine.playerHit(bot.id);
-        return;
-      } else {
-        this.engine.playerStand(bot.id);
-        return;
-      }
-    }
-
     if (score < threshold) {
       this.engine.playerHit(bot.id);
     } else {
@@ -161,92 +174,101 @@ export class BotAI {
     }
   }
 
-  private chooseItemMove(
+  private chooseTurnItem(
     bot: PlayerState,
     score: number,
     liveProb: number,
   ): { index: number; targetId?: string } | null {
-    const findItem = (id: ItemId) => bot.inventory.indexOf(id);
+    const find = (id: ItemId) => bot.inventory.indexOf(id);
 
-    // 1. Always equip Kevlar if unarmored and HP <= 2
-    const kevIdx = findItem('KEVLAR');
-    if (kevIdx !== -1 && !bot.armor && (bot.hp <= 2 || liveProb >= 0.5)) {
-      return { index: kevIdx };
-    }
+    // Defensive items first
+    const magnetIdx = find('REVERSE_MAGNET');
+    if (magnetIdx !== -1 && !bot.reverseMagnet) return { index: magnetIdx };
 
-    // 2. Use Magnifier or Burner Phone if we don't know current chamber
-    const magIdx = findItem('MAGNIFIER');
-    if (magIdx !== -1 && bot.knownCurrentShell === null) {
-      return { index: magIdx };
-    }
+    const kevIdx = find('KEVLAR');
+    if (kevIdx !== -1 && !bot.armor && (bot.hp <= 2 || liveProb >= 0.5)) return { index: kevIdx };
 
-    const phoneIdx = findItem('BURNER_PHONE');
-    if (phoneIdx !== -1 && !bot.knownFutureShell && !bot.knownNextCard) {
-      return { index: phoneIdx };
-    }
+    // Intel
+    const magIdx = find('MAGNIFIER');
+    if (magIdx !== -1 && bot.knownCurrentShell === null) return { index: magIdx };
 
-    // 3. Handcuff highest-scoring active un-cuffed opponent
-    const cuffIdx = findItem('HANDCUFFS');
+    // Chaos & Disruption
+    const diceIdx = find('RIGGED_DICE');
+    if (diceIdx !== -1 && (score < 15 || bot.hp < bot.maxHp)) return { index: diceIdx };
+
+    const cuffIdx = find('HANDCUFFS');
     if (cuffIdx !== -1) {
-      const opponents = this.engine
+      const foes = this.engine
         .getActivePlayers()
         .filter((p) => p.id !== bot.id && !p.handcuffed)
         .sort((a, b) => calculateHandScore(b.cards).total - calculateHandScore(a.cards).total);
-      if (opponents.length > 0) {
-        return { index: cuffIdx, targetId: opponents[0].id };
-      }
+      if (foes.length > 0) return { index: cuffIdx, targetId: foes[0].id };
     }
 
-    // 4. If we know current shell is LIVE and we hold a strong hand (>=17), saw barrel!
-    const sawIdx = findItem('SAW');
-    if (sawIdx !== -1 && !bot.sawed && (bot.knownCurrentShell === 'LIVE' || (score >= 18 && liveProb >= 0.55))) {
-      return { index: sawIdx };
-    }
+    const paintIdx = find('FAKE_PAINT');
+    if (paintIdx !== -1 && this.rng() < 0.6) return { index: paintIdx };
 
-    // 5. If we know current shell is BLANK and we hold a strong hand (>=18), invert it to LIVE
-    const invIdx = findItem('INVERTER');
-    if (invIdx !== -1 && bot.knownCurrentShell === 'BLANK' && score >= 18) {
-      return { index: invIdx };
-    }
-
-    // 6. If we know current shell is LIVE and our hand is weak (<15), Beer-eject it
-    const beerIdx = findItem('BEER');
-    if (beerIdx !== -1 && bot.knownCurrentShell === 'LIVE' && score < 15) {
-      return { index: beerIdx };
-    }
-
-    // 7. Cylinder Spin if High Roller is panicking or odds look bad
-    const spinIdx = findItem('CYLINDER_SPIN');
-    if (spinIdx !== -1 && bot.knownCurrentShell === null && bot.archetype === 'HIGH_ROLLER' && this.rng() < 0.4) {
-      return { index: spinIdx };
+    const panicIdx = find('PANIC_BUTTON');
+    if (panicIdx !== -1 && (bot.archetype === 'HIGH_ROLLER' || bot.archetype === 'AGGRESSIVE') && this.rng() < 0.5) {
+      return { index: panicIdx };
     }
 
     return null;
   }
 
-  private scheduleShowdownTarget(botId: string): void {
-    const bot = this.engine.getPlayerById(botId);
-    if (!bot || bot.eliminated) return;
+  private scheduleTurretDecision(controllerId: string, canShootSelf: boolean): void {
+    const bot = this.engine.getPlayerById(controllerId);
+    if (!bot || !bot.isBot || bot.eliminated) return;
 
-    const opponents = this.engine.getActivePlayers().filter((p) => p.id !== bot.id);
-    if (opponents.length === 0) return;
-
-    // Pick target: Tactical targets lowest HP / highest score; Aggressive prefers Human or highest HP
-    let target = opponents[0];
-    if (bot.archetype === 'TACTICAL') {
-      target = [...opponents].sort((a, b) => a.hp - b.hp || calculateHandScore(b.cards).total - calculateHandScore(a.cards).total)[0];
-    } else if (bot.archetype === 'AGGRESSIVE') {
-      const human = opponents.find((p) => !p.isBot);
-      target = human && this.rng() < 0.7 ? human : opponents[Math.floor(this.rng() * opponents.length)];
-    } else {
-      target = [...opponents].sort((a, b) => calculateHandScore(b.cards).total - calculateHandScore(a.cards).total)[0];
-    }
-
-    this.emitBark(bot, 'taunt');
     this.schedule(() => {
-      if (this.engine.phase === 'SHOWDOWN') {
-        this.engine.executeShowdownAttack(bot.id, target.id);
+      if (this.engine.phase !== 'TURRET_CONTROL' || this.engine.turretControllerId !== bot.id) return;
+
+      // Bots can use turret-synergy items before pulling the trigger!
+      if (bot.itemsUsedThisTurn < 2) {
+        const magIdx = bot.inventory.indexOf('MAGNIFIER');
+        if (magIdx !== -1 && bot.knownCurrentShell === null) {
+          this.engine.useItem(bot.id, magIdx);
+        }
+        const sawIdx = bot.inventory.indexOf('SAW');
+        if (sawIdx !== -1 && !bot.sawed && bot.knownCurrentShell !== 'BLANK') {
+          this.engine.useItem(bot.id, sawIdx);
+        }
+        const invIdx = bot.inventory.indexOf('INVERTER');
+        if (invIdx !== -1 && bot.knownCurrentShell === 'BLANK' && !canShootSelf) {
+          this.engine.useItem(bot.id, invIdx);
+        }
       }
-    }, Math.round(this.actionDelayMs * 0.8));
+
+      const counts = this.engine.getShellCounts();
+      const blankProb = counts.total > 0 ? counts.blank / counts.total : 0.5;
+
+      // Decide whether to gamble on a Self-Shot for Extra Shot!
+      // Note: If Fake Blank Paint fooled the bot into thinking it's BLANK, they'll hilariously shoot themselves!
+      const wantsSelfShot =
+        canShootSelf &&
+        (bot.knownCurrentShell === 'BLANK' ||
+          (bot.knownCurrentShell === null &&
+            ((bot.archetype === 'HIGH_ROLLER' && blankProb >= 0.55) || blankProb >= 0.72)));
+
+      if (wantsSelfShot) {
+        this.emitBark(bot, 'taunt');
+        this.engine.executeTurretShot(bot.id, bot.id);
+        return;
+      }
+
+      // Otherwise pick best opponent target (avoid opponents with visible Uno-Reverse Magnet if tactical!)
+      const foes = this.engine.getActivePlayers().filter((p) => p.id !== bot.id);
+      if (foes.length === 0) return;
+
+      const safeFoes = foes.filter((f) => !f.reverseMagnet);
+      const pool = safeFoes.length > 0 && bot.archetype === 'TACTICAL' ? safeFoes : foes;
+      const target =
+        bot.archetype === 'TACTICAL'
+          ? [...pool].sort((a, b) => a.hp - b.hp)[0]
+          : pool[Math.floor(this.rng() * pool.length)];
+
+      this.emitBark(bot, 'taunt');
+      this.engine.executeTurretShot(bot.id, target.id);
+    }, Math.round(this.actionDelayMs * 1.1));
   }
 }
