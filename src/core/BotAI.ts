@@ -36,12 +36,13 @@ export class BotAI {
   private engine: GameEngine;
   private unsubs: (() => void)[] = [];
   private timers = new Set<ReturnType<typeof setTimeout>>();
+  private timerEpoch = 0;
   private actionDelayMs: number;
   private rng: () => number;
 
   constructor(engine: GameEngine, options?: { actionDelayMs?: number; rng?: () => number }) {
     this.engine = engine;
-    this.actionDelayMs = options?.actionDelayMs ?? 2100;
+    this.actionDelayMs = options?.actionDelayMs ?? 1500;
     this.rng = options?.rng ?? Math.random;
     this.bindEvents();
   }
@@ -80,6 +81,7 @@ export class BotAI {
   }
 
   destroy(): void {
+    this.timerEpoch += 1;
     for (const unsub of this.unsubs) unsub();
     this.unsubs = [];
     for (const id of this.timers) clearTimeout(id);
@@ -87,13 +89,26 @@ export class BotAI {
   }
 
   private schedule(fn: () => void, ms: number): void {
+    const epoch = this.timerEpoch;
+    const runWhenReady = (): void => {
+      if (epoch !== this.timerEpoch) return;
+      if (!this.engine.isStepBarrierBusy()) {
+        fn();
+        return;
+      }
+      void this.engine.waitForStepBarrier().then(() => {
+        if (epoch !== this.timerEpoch) return;
+        fn();
+      });
+    };
+
     if (ms <= 0) {
-      fn();
+      runWhenReady();
       return;
     }
     const id = setTimeout(() => {
       this.timers.delete(id);
-      fn();
+      runWhenReady();
     }, ms);
     this.timers.add(id);
   }
@@ -216,26 +231,35 @@ export class BotAI {
     return null;
   }
 
-  private scheduleTurretDecision(controllerId: string, canShootSelf: boolean): void {
+  private scheduleTurretDecision(controllerId: string, canShootSelf: boolean, delayScale = 1.0): void {
     const bot = this.engine.getPlayerById(controllerId);
     if (!bot || !bot.isBot || bot.eliminated) return;
 
     this.schedule(() => {
       if (this.engine.phase !== 'TURRET_CONTROL' || this.engine.turretControllerId !== bot.id) return;
 
-      // Bots can use turret-synergy items before pulling the trigger!
+      // Bots use one turret-synergy item at a time so each PA announcement finishes cleanly before aiming!
       if (bot.itemsUsedThisTurn < 2) {
         const magIdx = bot.inventory.indexOf('MAGNIFIER');
         if (magIdx !== -1 && bot.knownCurrentShell === null) {
-          this.engine.useItem(bot.id, magIdx);
+          if (this.engine.useItem(bot.id, magIdx)) {
+            this.scheduleTurretDecision(bot.id, canShootSelf, 0.55);
+            return;
+          }
         }
         const sawIdx = bot.inventory.indexOf('SAW');
         if (sawIdx !== -1 && !bot.sawed && bot.knownCurrentShell === 'LIVE') {
-          this.engine.useItem(bot.id, sawIdx);
+          if (this.engine.useItem(bot.id, sawIdx)) {
+            this.scheduleTurretDecision(bot.id, canShootSelf, 0.55);
+            return;
+          }
         }
         const invIdx = bot.inventory.indexOf('INVERTER');
         if (invIdx !== -1 && bot.knownCurrentShell === 'BLANK' && !canShootSelf && !this.engine.shellDisguised) {
-          this.engine.useItem(bot.id, invIdx);
+          if (this.engine.useItem(bot.id, invIdx)) {
+            this.scheduleTurretDecision(bot.id, canShootSelf, 0.55);
+            return;
+          }
         }
       }
 
@@ -269,6 +293,6 @@ export class BotAI {
 
       this.emitBark(bot, 'taunt');
       this.engine.executeTurretShot(bot.id, target.id);
-    }, Math.round(this.actionDelayMs * 1.1));
+    }, Math.round(this.actionDelayMs * delayScale));
   }
 }

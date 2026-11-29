@@ -70,6 +70,17 @@ export class HudController {
 
     this.bindControls();
     this.bindEngineEvents();
+    this.engine.setStepBarrier(
+      () => this.pa.waitForIdle(),
+      () => this.pa.isBusy(),
+    );
+    this.unsubs.push(
+      this.pa.onBusyChange(() => {
+        if (this.engine.phase !== 'LOBBY') {
+          this.syncHud(this.engine.getSerializableState());
+        }
+      }),
+    );
     this.refreshPaButton();
     this.refreshLobbyDock();
   }
@@ -185,11 +196,13 @@ export class HudController {
     });
 
     this.btnHit.addEventListener('click', () => {
+      if (this.pa.isBusy()) return;
       this.audio.resume();
       this.engine.playerHit('human');
     });
 
     this.btnStand.addEventListener('click', () => {
+      if (this.pa.isBusy()) return;
       this.audio.resume();
       this.engine.playerStand('human');
     });
@@ -261,6 +274,10 @@ export class HudController {
       return;
     }
 
+    if (this.pa.isBusy()) {
+      return;
+    }
+
     if (k === ' ' || k === 'h') {
       e.preventDefault();
       this.engine.playerHit('human');
@@ -280,6 +297,7 @@ export class HudController {
 
     const { purpose, validTargetIds, canShootSelf } = prompt;
     const human = this.engine.players[0];
+    const paBusy = this.pa.isBusy();
     this.targetDock.innerHTML = '';
 
     // Keep tactical turret/defense items usable right before pulling the trigger!
@@ -293,12 +311,15 @@ export class HudController {
         const btn = document.createElement('button');
         btn.className = 'hw-btn item-btn';
         btn.style.borderColor = meta.color;
-        btn.disabled = !canUseMore || cardOnly;
-        btn.title = cardOnly
-          ? `${meta.name} — Use during Card Draw turn`
-          : `${meta.name}: ${meta.description}`;
+        btn.disabled = paBusy || !canUseMore || cardOnly;
+        btn.title = paBusy
+          ? 'Stand by — PA announcement in progress'
+          : cardOnly
+            ? `${meta.name} — Use during Card Draw turn`
+            : `${meta.name}: ${meta.description}`;
         btn.textContent = `${meta.icon} ${meta.shortCode}`;
         btn.addEventListener('click', () => {
+          if (this.pa.isBusy()) return;
           this.audio.resume();
           this.engine.useItem('human', idx);
         });
@@ -312,8 +333,12 @@ export class HudController {
       row1.className = 'dock-row';
       const selfBtn = document.createElement('button');
       selfBtn.className = 'hw-btn gold wide';
-      selfBtn.textContent = '🎲 SHOOT SELF — BLANK GRANTS EXTRA SHOT (+1 DMG)';
+      selfBtn.disabled = paBusy;
+      selfBtn.textContent = paBusy
+        ? '🔊 STAND BY — PA ANNOUNCING...'
+        : '🎲 SHOOT SELF — BLANK GRANTS EXTRA SHOT (+1 DMG)';
       selfBtn.addEventListener('click', () => {
+        if (this.pa.isBusy()) return;
         this.audio.resume();
         this.engine.selectTarget('human');
       });
@@ -328,6 +353,7 @@ export class HudController {
       if (!p || p.eliminated) continue;
       const shortName = p.name.split(' ')[0];
       const btn = document.createElement('button');
+      btn.disabled = paBusy;
       if (purpose === 'HANDCUFFS') {
         const score = calculateHandScore(p.cards).total;
         btn.className = 'hw-btn accent big';
@@ -339,6 +365,7 @@ export class HudController {
         btn.textContent = `🎯 FIRE: ${shortName} (${p.hp}♥${armorBadge}${magnetBadge})`;
       }
       btn.addEventListener('click', () => {
+        if (this.pa.isBusy()) return;
         this.audio.resume();
         this.engine.selectTarget(id);
       });
@@ -520,8 +547,12 @@ export class HudController {
       this.hudYou.textContent = `HAND ${hs.total} · ${hearts}${statusIcons}`;
       this.audio.setPanicHeartbeat(!human.eliminated && human.hp <= 1 && state.phase !== 'GAME_OVER');
 
-      // Persistent Tactical Status Chip (Chamber Peek, Armor, Saw 2X, Fake Paint Trap, Uno Magnet)
+      // Persistent Tactical Status Chip (PA Broadcasting, Chamber Peek, Armor, Saw 2X, Fake Paint Trap, Uno Magnet)
+      const paBusy = this.pa.isBusy();
       const badges: string[] = [];
+      if (paBusy) {
+        badges.push('🔊 PA BROADCASTING');
+      }
       if (human.knownCurrentShell) {
         badges.push(`🔍 CHAMBER: ${human.knownCurrentShell}`);
       }
@@ -565,9 +596,12 @@ export class HudController {
     }
 
     if (isHumanTurn && human) {
+      const paBusy = this.pa.isBusy();
       const hs = calculateHandScore(human.cards);
-      this.btnHit.textContent = `HIT (${hs.total})`;
-      this.btnStand.textContent = 'STAND';
+      this.btnHit.disabled = paBusy;
+      this.btnStand.disabled = paBusy;
+      this.btnHit.textContent = paBusy ? '🔊 PA...' : `HIT (${hs.total})`;
+      this.btnStand.textContent = paBusy ? 'STAND BY' : 'STAND';
 
       // Render large, easy-to-tap item hardware buttons synced with 3D table items
       this.itemRow.innerHTML = '';
@@ -577,10 +611,11 @@ export class HudController {
         const btn = document.createElement('button');
         btn.className = 'hw-btn item-btn';
         btn.style.borderColor = meta.color;
-        btn.disabled = !canUseMore;
-        btn.title = `${meta.name}: ${meta.description}`;
+        btn.disabled = paBusy || !canUseMore;
+        btn.title = paBusy ? 'Stand by — PA announcement in progress' : `${meta.name}: ${meta.description}`;
         btn.textContent = `${meta.icon} ${meta.shortCode}`;
         btn.addEventListener('click', () => {
+          if (this.pa.isBusy()) return;
           this.audio.resume();
           this.engine.useItem('human', idx);
         });
@@ -591,6 +626,7 @@ export class HudController {
 
   destroy(): void {
     window.removeEventListener('keydown', this.handleKeyDown);
+    this.engine.setStepBarrier(null, null);
     this.pa.destroy();
     for (const unsub of this.unsubs) unsub();
   }

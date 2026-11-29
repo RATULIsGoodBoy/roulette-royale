@@ -46,11 +46,11 @@ export interface EngineTimings {
 }
 
 const DEFAULT_TIMINGS: EngineTimings = {
-  shellLoadDelayMs: 2800,
-  bustAimDelayMs: 1900,
-  aimDelayMs: 2100,
-  postShotDelayMs: 2400,
-  roundEndDelayMs: 2900,
+  shellLoadDelayMs: 1700,
+  bustAimDelayMs: 1100,
+  aimDelayMs: 1100,
+  postShotDelayMs: 1100,
+  roundEndDelayMs: 1300,
 };
 
 export const INSTANT_TIMINGS: EngineTimings = {
@@ -104,6 +104,9 @@ export class GameEngine {
   private timings: EngineTimings;
   private rng: () => number;
   private timers = new Set<ReturnType<typeof setTimeout>>();
+  private timerEpoch = 0;
+  private stepBarrier: (() => Promise<void>) | null = null;
+  private isBarrierBusyFn: (() => boolean) | null = null;
 
   round = 1;
   modifier: RoundModifierId = 'STANDARD';
@@ -129,19 +132,51 @@ export class GameEngine {
     this.rng = options?.rng ?? Math.random;
   }
 
+  setStepBarrier(barrier: (() => Promise<void>) | null, isBusy?: (() => boolean) | null): void {
+    this.stepBarrier = barrier;
+    this.isBarrierBusyFn = isBusy ?? null;
+  }
+
+  waitForStepBarrier(): Promise<void> {
+    return this.stepBarrier ? this.stepBarrier() : Promise.resolve();
+  }
+
+  isStepBarrierBusy(): boolean {
+    return this.isBarrierBusyFn ? this.isBarrierBusyFn() : false;
+  }
+
   private schedule(fn: () => void, ms: number): void {
+    const epoch = this.timerEpoch;
+    const runWhenReady = (): void => {
+      if (epoch !== this.timerEpoch) return;
+      if (!this.stepBarrier) {
+        fn();
+        return;
+      }
+      void this.stepBarrier().then(() => {
+        if (epoch !== this.timerEpoch) return;
+        fn();
+      });
+    };
+
     if (ms <= 0) {
-      fn();
+      if (!this.stepBarrier) {
+        fn();
+      } else {
+        runWhenReady();
+      }
       return;
     }
+
     const id = setTimeout(() => {
       this.timers.delete(id);
-      fn();
+      runWhenReady();
     }, ms);
     this.timers.add(id);
   }
 
   clearTimers(): void {
+    this.timerEpoch += 1;
     for (const id of this.timers) {
       clearTimeout(id);
     }
@@ -644,20 +679,25 @@ export class GameEngine {
           this.events.emit('ITEM_USED', { playerId: actor.id, itemId, targetId: unlucky.id, detail });
           this.events.emit('LOG_MESSAGE', { text: detail, tone: 'danger' });
           this.emitStateUpdate();
-          this.events.emit('REVOLVER_AIMING', { shooterId: actor.id, targetId: unlucky.id, isSelfShot: false });
+          const preAimDelay = this.timings.aimDelayMs > 0 ? 250 : 0;
           this.schedule(() => {
-            this.fireRevolver(actor.id, unlucky.id, false);
-            this.emitStateUpdate();
-            if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
-              this.completeRound();
-            } else {
-              this.phase = 'PLAYER_TURN';
+            this.events.emit('REVOLVER_AIMING', { shooterId: actor.id, targetId: unlucky.id, isSelfShot: false });
+            this.schedule(() => {
+              this.fireRevolver(actor.id, unlucky.id, false);
               this.emitStateUpdate();
-              if (actor.isBot && !actor.eliminated && !actor.stood && !actor.busted) {
-                this.events.emit('TURN_STARTED', { player: { ...actor }, state: this.getSerializableState() });
-              }
-            }
-          }, this.timings.aimDelayMs);
+              this.schedule(() => {
+                if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
+                  this.completeRound();
+                } else {
+                  this.phase = 'PLAYER_TURN';
+                  this.emitStateUpdate();
+                  if (actor.isBot && !actor.eliminated && !actor.stood && !actor.busted) {
+                    this.events.emit('TURN_STARTED', { player: { ...actor }, state: this.getSerializableState() });
+                  }
+                }
+              }, this.timings.postShotDelayMs);
+            }, this.timings.aimDelayMs);
+          }, preAimDelay);
           return true;
         }
         detail = `${actor.name} slammed the Panic Button — nobody else left!`;
@@ -760,20 +800,22 @@ export class GameEngine {
       });
       this.emitStateUpdate();
 
-      this.events.emit('REVOLVER_AIMING', { shooterId: player.id, targetId: player.id, isSelfShot: true });
-
+      const preAimDelay = this.timings.bustAimDelayMs > 0 ? 250 : 0;
       this.schedule(() => {
-        this.fireRevolver(player.id, player.id, true);
-        this.emitStateUpdate();
+        this.events.emit('REVOLVER_AIMING', { shooterId: player.id, targetId: player.id, isSelfShot: true });
         this.schedule(() => {
-          if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
-            this.completeRound();
-          } else {
-            this.phase = 'PLAYER_TURN';
-            this.advanceTurn();
-          }
-        }, this.timings.postShotDelayMs);
-      }, this.timings.bustAimDelayMs);
+          this.fireRevolver(player.id, player.id, true);
+          this.emitStateUpdate();
+          this.schedule(() => {
+            if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
+              this.completeRound();
+            } else {
+              this.phase = 'PLAYER_TURN';
+              this.advanceTurn();
+            }
+          }, this.timings.postShotDelayMs);
+        }, this.timings.bustAimDelayMs);
+      }, preAimDelay);
       return true;
     }
 
@@ -813,7 +855,12 @@ export class GameEngine {
 
     const allStanding = active.filter((p) => p.stood && !p.busted);
     if (allStanding.length === 0) {
-      // Everyone busted — move cleanly to next round
+      // Everyone busted — announce reset and move cleanly to next round
+      this.events.emit('TURRET_WINNER_CROWNED', {
+        winnerId: null,
+        score: 0,
+        isTieBreak: false,
+      });
       this.events.emit('LOG_MESSAGE', {
         text: 'Everyone busted! Turret resets for the next round.',
         tone: 'warn',
@@ -873,7 +920,10 @@ export class GameEngine {
     });
     this.emitStateUpdate();
 
-    this.promptTurretController();
+    const prePromptDelay = this.timings.aimDelayMs > 0 ? 250 : 0;
+    this.schedule(() => {
+      this.promptTurretController();
+    }, prePromptDelay);
   }
 
   private promptTurretController(): void {

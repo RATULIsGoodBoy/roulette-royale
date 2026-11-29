@@ -1783,6 +1783,10 @@ export class BlackRoomScene3D {
     this.updatePointerFromEvent(e);
     this.updateRaycastHover();
 
+    if (this.lastState && this.lastState.phase !== 'LOBBY' && this.engine.isStepBarrierBusy()) {
+      return;
+    }
+
     if (this.hoveredAction === 'SELF_SHOT') {
       this.callbacks.onClickTarget('human');
       return;
@@ -1817,6 +1821,12 @@ export class BlackRoomScene3D {
     const state = this.lastState;
     if (!state || state.phase === 'LOBBY') {
       this.renderer.domElement.style.cursor = 'pointer';
+      return;
+    }
+
+    if (this.engine.isStepBarrierBusy()) {
+      this.renderer.domElement.style.cursor = 'wait';
+      this.callbacks.onHoverHint('🔊 PA ANNOUNCEMENT IN PROGRESS — STAND BY...');
       return;
     }
 

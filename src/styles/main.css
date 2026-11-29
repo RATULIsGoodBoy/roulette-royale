@@ -258,6 +258,12 @@ body {
   transform: scale(0.97);
 }
 
+.hw-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
+}
+
 .hw-btn.big {
   flex: 1 1 150px;
   min-height: 58px;

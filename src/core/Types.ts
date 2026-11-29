@@ -273,7 +273,7 @@ export interface GameEventMap {
     ejectedShell?: ShellType;
     diceRoll?: number;
   };
-  TURRET_WINNER_CROWNED: { winnerId: string; score: number; isTieBreak: boolean };
+  TURRET_WINNER_CROWNED: { winnerId: string | null; score: number; isTieBreak: boolean };
   TARGET_SELECT_REQUIRED: {
     shooterId: string;
     purpose: 'TURRET_FIRE' | 'HANDCUFFS';

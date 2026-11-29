@@ -303,4 +303,57 @@ describe('BLACK ROOM v2.5 — PvP Automated Turret Engine & Chaotic Items', () =
     assert.ok(engine.shells.length >= 4);
     assert.equal(human.knownCurrentShell, null);
   });
+
+  it('pauses progression until the PA step barrier resolves, then continues cleanly', async () => {
+    const events = new EventBus();
+    let releaseBarrier = null;
+    let barrierActive = false;
+
+    const engine = new GameEngine(events, { timings: INSTANT_TIMINGS, rng: makeSeededRng(404) });
+    engine.setStepBarrier(
+      () =>
+        barrierActive
+          ? new Promise((resolve) => {
+              releaseBarrier = resolve;
+            })
+          : Promise.resolve(),
+      () => barrierActive,
+    );
+
+    engine.initGame({ playerName: 'RATUL', totalPlayers: 2, startingHp: 3 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    engine.phase = 'PLAYER_TURN';
+    engine.currentTurnIndex = 0;
+    engine.players[0].stood = false;
+    engine.players[0].cards = [{ rank: 'K', suit: 'S' }, { rank: 'Q', suit: 'D' }];
+    engine.players[1].cards = [{ rank: '8', suit: 'H' }, { rank: '7', suit: 'C' }];
+    engine.players[1].stood = true;
+
+    // Activate PA speaking barrier right when TURRET_WINNER_CROWNED fires
+    events.on('TURRET_WINNER_CROWNED', () => {
+      barrierActive = true;
+    });
+
+    let targetPrompted = false;
+    events.on('TARGET_SELECT_REQUIRED', () => {
+      targetPrompted = true;
+    });
+
+    engine.playerStand('human');
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Must remain paused in TURRET_CONTROL while PA announcement is active!
+    assert.equal(targetPrompted, false, 'Target selection must wait until PA announcement finishes');
+    assert.equal(engine.phase, 'TURRET_CONTROL');
+    assert.ok(releaseBarrier, 'Engine must be awaiting the PA barrier promise');
+
+    // Finish PA announcement -> game immediately advances to TARGET_SELECT!
+    barrierActive = false;
+    releaseBarrier();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(targetPrompted, true);
+    assert.equal(engine.phase, 'TARGET_SELECT');
+  });
 });

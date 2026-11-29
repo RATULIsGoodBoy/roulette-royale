@@ -32,7 +32,10 @@ export class PaAnnouncer {
 
   private queue: QueuedAnnouncement[] = [];
   private isPlaying = false;
+  private lastNotifiedBusy = false;
   private activeSource: AudioBufferSourceNode | null = null;
+  private busyListeners = new Set<(busy: boolean) => void>();
+  private idleResolvers: Array<() => void> = [];
   private destroyed = false;
 
   constructor(audio: AudioSynth) {
@@ -74,6 +77,55 @@ export class PaAnnouncer {
       this.warmEssentialClips();
     }
     return next;
+  }
+
+  isBusy(): boolean {
+    return !this.isSilenced() && (this.isPlaying || this.queue.length > 0);
+  }
+
+  onBusyChange(listener: (busy: boolean) => void): () => void {
+    this.busyListeners.add(listener);
+    return () => {
+      this.busyListeners.delete(listener);
+    };
+  }
+
+  private notifyBusyState(): void {
+    const busy = this.isBusy();
+    if (busy === this.lastNotifiedBusy) return;
+    this.lastNotifiedBusy = busy;
+    for (const listener of Array.from(this.busyListeners)) {
+      listener(busy);
+    }
+  }
+
+  private resolveAllIdle(): void {
+    if (this.idleResolvers.length === 0) return;
+    const resolvers = this.idleResolvers.splice(0, this.idleResolvers.length);
+    for (const resolve of resolvers) {
+      resolve();
+    }
+  }
+
+  /**
+   * Resolves immediately when no PA announcement is playing/queued,
+   * or waits until the active PA announcement chain completes (with a safety cap).
+   */
+  waitForIdle(maxWaitMs = 10000): Promise<void> {
+    if (!this.isBusy()) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(safetyTimer);
+        resolve();
+      };
+      const safetyTimer = setTimeout(done, maxWaitMs);
+      this.idleResolvers.push(done);
+    });
   }
 
   /** Preload the most frequent clips into RAM once user interacts. */
@@ -193,7 +245,6 @@ export class PaAnnouncer {
       const data = impulse.getChannelData(ch);
       for (let i = 0; i < length; i += 1) {
         const env = Math.pow(1 - i / length, decay);
-        // Subtle early concourse reflections + diffuse tail
         const early = i === Math.floor(rate * 0.045) || i === Math.floor(rate * 0.095) ? 0.45 : 0;
         data[i] = (Math.random() * 2 - 1) * env * 0.65 + early;
       }
@@ -278,7 +329,6 @@ export class PaAnnouncer {
     if (clips.length === 0) return;
 
     const priority = options.priority ?? 1;
-    // Drop stale lower-priority queued chatter when a high-priority event arrives
     if (priority >= 3) {
       this.queue = this.queue.filter((q) => q.priority >= 3);
     } else if (this.queue.length >= 2) {
@@ -291,6 +341,7 @@ export class PaAnnouncer {
       priority,
     });
 
+    this.notifyBusyState();
     if (!this.isPlaying) {
       void this.drainQueue();
     }
@@ -300,21 +351,38 @@ export class PaAnnouncer {
     return this.destroyed || this.mode === 'OFF' || this.audio.isMuted();
   }
 
+  private async ensureAudioRunning(ctx: AudioContext): Promise<boolean> {
+    if (ctx.state === 'running') return true;
+    try {
+      await Promise.race([
+        ctx.resume(),
+        new Promise<void>((resolve) => setTimeout(resolve, 350)),
+      ]);
+    } catch {
+      return false;
+    }
+    return (ctx.state as AudioContextState) === 'running';
+  }
+
   private async drainQueue(): Promise<void> {
     if (this.isPlaying) return;
     this.isPlaying = true;
+    this.notifyBusyState();
 
     try {
       while (this.queue.length > 0 && !this.isSilenced()) {
         const item = this.queue.shift()!;
         const ctx = this.ensureDspChain();
-        if (!ctx || !this.dspInput) break;
-        if (ctx.state === 'suspended') {
-          try {
-            await ctx.resume();
-          } catch {
-            // Browser blocked audio until gesture
-          }
+        if (!ctx || !this.dspInput) {
+          this.queue = [];
+          break;
+        }
+
+        const running = await this.ensureAudioRunning(ctx);
+        if (!running) {
+          // Browser blocked autoplay before user gesture — drop queue so game never stalls
+          this.queue = [];
+          break;
         }
 
         // Pre-decode all clips in this announcement chain in parallel
@@ -329,34 +397,49 @@ export class PaAnnouncer {
         for (let i = 0; i < playable.length; i += 1) {
           if (this.isSilenced()) break;
           await this.playBuffer(ctx, playable[i]);
-          if (i < playable.length - 1) {
+          if (i < playable.length - 1 && !this.isSilenced()) {
             await new Promise((r) => setTimeout(r, 85));
           }
         }
 
-        await new Promise((r) => setTimeout(r, 110));
+        if (!this.isSilenced()) {
+          await new Promise((r) => setTimeout(r, 140));
+        }
       }
     } finally {
       this.isPlaying = false;
+      this.notifyBusyState();
+      if (!this.isBusy()) {
+        this.resolveAllIdle();
+      }
     }
   }
 
   private playBuffer(ctx: AudioContext, buffer: AudioBuffer): Promise<void> {
     if (!this.dspInput) return Promise.resolve();
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(safetyTimer);
+        if (this.activeSource === src) this.activeSource = null;
+        resolve();
+      };
+
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.connect(this.dspInput!);
       this.activeSource = src;
-      src.onended = () => {
-        if (this.activeSource === src) this.activeSource = null;
-        resolve();
-      };
+      src.onended = finish;
+
+      const safetyMs = Math.max(800, Math.ceil(buffer.duration * 1000) + 600);
+      const safetyTimer = setTimeout(finish, safetyMs);
+
       try {
         src.start();
       } catch {
-        if (this.activeSource === src) this.activeSource = null;
-        resolve();
+        finish();
       }
     });
   }
@@ -371,6 +454,9 @@ export class PaAnnouncer {
       }
       this.activeSource = null;
     }
+    this.isPlaying = false;
+    this.notifyBusyState();
+    this.resolveAllIdle();
   }
 
   private normalizePlayerId(playerId: string): string | null {
@@ -456,6 +542,7 @@ export class PaAnnouncer {
 
   destroy(): void {
     this.destroyed = true;
+    this.busyListeners.clear();
     this.stopAll();
     this.bufferCache.clear();
   }
