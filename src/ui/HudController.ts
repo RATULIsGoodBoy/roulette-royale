@@ -1,7 +1,13 @@
 import { AudioSynth } from '../audio/AudioSynth.ts';
+import { PaAnnouncer } from '../audio/PaAnnouncer.ts';
 import { calculateHandScore, GameEngine } from '../core/GameEngine.ts';
 import { Persistence } from '../core/Persistence.ts';
-import { ITEM_CATALOG, ROUND_MODIFIERS, type GameStateDTO } from '../core/Types.ts';
+import {
+  CARD_PHASE_ONLY_ITEMS,
+  ITEM_CATALOG,
+  ROUND_MODIFIERS,
+  type GameStateDTO,
+} from '../core/Types.ts';
 import { BlackRoomScene3D } from '../scene/BlackRoomScene3D.ts';
 
 interface LogEntry {
@@ -9,9 +15,16 @@ interface LogEntry {
   tone: 'info' | 'danger' | 'accent' | 'success' | 'warn';
 }
 
+interface TargetPromptState {
+  purpose: 'TURRET_FIRE' | 'HANDCUFFS';
+  validTargetIds: string[];
+  canShootSelf: boolean;
+}
+
 export class HudController {
   private engine: GameEngine;
   private audio: AudioSynth;
+  private pa: PaAnnouncer;
   private scene3d: BlackRoomScene3D;
   private unsubs: (() => void)[] = [];
 
@@ -20,12 +33,15 @@ export class HudController {
   private startingHp = 3;
   private recentLogs: LogEntry[] = [];
   private hoverLine: string | null = null;
+  private currentTargetPrompt: TargetPromptState | null = null;
 
   private screenFlash = document.getElementById('screen-flash')!;
   private hudRound = document.getElementById('hud-round')!;
   private hudShells = document.getElementById('hud-shells')!;
   private hudYou = document.getElementById('hud-you')!;
+  private hudTactical = document.getElementById('hud-tactical')!;
 
+  private btnPa = document.getElementById('btn-pa') as HTMLButtonElement;
   private btnCamera = document.getElementById('btn-camera') as HTMLButtonElement;
   private btnCrt = document.getElementById('btn-crt') as HTMLButtonElement;
   private btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
@@ -49,17 +65,28 @@ export class HudController {
   constructor(engine: GameEngine, audio: AudioSynth, scene3d: BlackRoomScene3D) {
     this.engine = engine;
     this.audio = audio;
+    this.pa = new PaAnnouncer(audio);
     this.scene3d = scene3d;
 
     this.bindControls();
     this.bindEngineEvents();
+    this.refreshPaButton();
     this.refreshLobbyDock();
+  }
+
+  private refreshPaButton(): void {
+    const mode = this.pa.getMode();
+    this.btnPa.textContent = mode === 'OFF' ? 'PA: OFF' : `PA: ${mode}`;
+    this.btnPa.classList.toggle('active', mode !== 'OFF');
+    this.btnPa.classList.toggle('muted', mode === 'OFF');
   }
 
   startMatch(): void {
     this.audio.init();
     this.audio.resume();
+    this.pa.warmEssentialClips();
     this.recentLogs = [];
+    this.currentTargetPrompt = null;
     this.lobbyDock.classList.add('hidden');
     this.hudShells.classList.remove('hidden');
     this.hudYou.classList.remove('hidden');
@@ -112,11 +139,14 @@ export class HudController {
   private returnToTableLobby(): void {
     this.engine.clearTimers();
     this.engine.phase = 'LOBBY';
+    this.currentTargetPrompt = null;
+    this.pa.stopAll();
     this.audio.setPanicHeartbeat(false);
     this.turnDock.classList.add('hidden');
     this.targetDock.classList.add('hidden');
     this.hudShells.classList.add('hidden');
     this.hudYou.classList.add('hidden');
+    this.hudTactical.classList.add('hidden');
     this.btnExit.classList.add('hidden');
     this.hudRound.textContent = 'BLACK ROOM';
     this.btnDeal.textContent = 'DEAL IN — ENTER THE CIRCLE';
@@ -144,7 +174,9 @@ export class HudController {
       if (!saved) return;
       this.audio.init();
       this.audio.resume();
+      this.pa.warmEssentialClips();
       this.recentLogs = [];
+      this.currentTargetPrompt = null;
       this.lobbyDock.classList.add('hidden');
       this.hudShells.classList.remove('hidden');
       this.hudYou.classList.remove('hidden');
@@ -162,6 +194,21 @@ export class HudController {
       this.engine.playerStand('human');
     });
 
+    this.btnPa.addEventListener('click', () => {
+      this.audio.init();
+      this.audio.resume();
+      const mode = this.pa.cycleMode();
+      this.refreshPaButton();
+      this.pushLog(
+        mode === 'OFF'
+          ? 'STATION PA ANNOUNCER: MUTED.'
+          : mode === 'ALL'
+            ? 'STATION PA ANNOUNCER: ALL EVENTS (FULL TERMINAL BROADCAST).'
+            : 'STATION PA ANNOUNCER: MAJOR EVENTS (BUSTS, TURRET, ELIMINATIONS).',
+        'accent',
+      );
+    });
+
     this.btnCamera.addEventListener('click', () => {
       const mode = this.scene3d.toggleCameraView();
       this.btnCamera.classList.toggle('active', mode === 'OVERHEAD');
@@ -177,6 +224,7 @@ export class HudController {
     this.btnMute.addEventListener('click', () => {
       const next = !this.audio.isMuted();
       this.audio.setMute(next);
+      if (next) this.pa.stopAll();
       this.btnMute.classList.toggle('muted', next);
       this.btnMute.textContent = next ? 'MUTE' : 'SFX';
     });
@@ -188,6 +236,10 @@ export class HudController {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     const k = e.key.toLowerCase();
+    if (k === 'v') {
+      this.btnPa.click();
+      return;
+    }
     if (k === 'c') {
       this.btnCamera.click();
       return;
@@ -219,10 +271,102 @@ export class HudController {
     }
   };
 
+  private renderTargetDock(): void {
+    const prompt = this.currentTargetPrompt;
+    if (!prompt || this.engine.phase !== 'TARGET_SELECT') {
+      this.targetDock.classList.add('hidden');
+      return;
+    }
+
+    const { purpose, validTargetIds, canShootSelf } = prompt;
+    const human = this.engine.players[0];
+    this.targetDock.innerHTML = '';
+
+    // Keep tactical turret/defense items usable right before pulling the trigger!
+    if (purpose === 'TURRET_FIRE' && human && human.inventory.length > 0) {
+      const itemRow = document.createElement('div');
+      itemRow.className = 'dock-row item-row';
+      const canUseMore = human.itemsUsedThisTurn < 2;
+      human.inventory.forEach((itemId, idx) => {
+        const meta = ITEM_CATALOG[itemId];
+        const cardOnly = CARD_PHASE_ONLY_ITEMS.includes(itemId);
+        const btn = document.createElement('button');
+        btn.className = 'hw-btn item-btn';
+        btn.style.borderColor = meta.color;
+        btn.disabled = !canUseMore || cardOnly;
+        btn.title = cardOnly
+          ? `${meta.name} — Use during Card Draw turn`
+          : `${meta.name}: ${meta.description}`;
+        btn.textContent = `${meta.icon} ${meta.shortCode}`;
+        btn.addEventListener('click', () => {
+          this.audio.resume();
+          this.engine.useItem('human', idx);
+        });
+        itemRow.appendChild(btn);
+      });
+      this.targetDock.appendChild(itemRow);
+    }
+
+    if (purpose === 'TURRET_FIRE' && canShootSelf) {
+      const row1 = document.createElement('div');
+      row1.className = 'dock-row';
+      const selfBtn = document.createElement('button');
+      selfBtn.className = 'hw-btn gold wide';
+      selfBtn.textContent = '🎲 SHOOT SELF — BLANK GRANTS EXTRA SHOT (+1 DMG)';
+      selfBtn.addEventListener('click', () => {
+        this.audio.resume();
+        this.engine.selectTarget('human');
+      });
+      row1.appendChild(selfBtn);
+      this.targetDock.appendChild(row1);
+    }
+
+    const row2 = document.createElement('div');
+    row2.className = 'dock-row';
+    for (const id of validTargetIds) {
+      const p = this.engine.getPlayerById(id);
+      if (!p || p.eliminated) continue;
+      const shortName = p.name.split(' ')[0];
+      const btn = document.createElement('button');
+      if (purpose === 'HANDCUFFS') {
+        const score = calculateHandScore(p.cards).total;
+        btn.className = 'hw-btn accent big';
+        btn.textContent = `⛓ CUFF: ${shortName} (HAND ${score} · ${p.hp}♥)`;
+      } else {
+        const armorBadge = p.armor ? ' 🛡' : '';
+        const magnetBadge = p.reverseMagnet ? ' 🧲' : '';
+        btn.className = 'hw-btn danger big';
+        btn.textContent = `🎯 FIRE: ${shortName} (${p.hp}♥${armorBadge}${magnetBadge})`;
+      }
+      btn.addEventListener('click', () => {
+        this.audio.resume();
+        this.engine.selectTarget(id);
+      });
+      row2.appendChild(btn);
+    }
+
+    if (purpose === 'HANDCUFFS') {
+      const cancel = document.createElement('button');
+      cancel.className = 'hw-btn subtle';
+      cancel.textContent = 'CANCEL';
+      cancel.addEventListener('click', () => this.engine.cancelTargetSelection());
+      row2.appendChild(cancel);
+    }
+
+    this.targetDock.appendChild(row2);
+    this.targetDock.classList.remove('hidden');
+  }
+
   private bindEngineEvents(): void {
     this.unsubs.push(
       this.engine.events.on('STATE_UPDATED', ({ state }) => {
         this.syncHud(state);
+      }),
+    );
+
+    this.unsubs.push(
+      this.engine.events.on('ROUND_STARTED', () => {
+        this.pa.announceRoundStart();
       }),
     );
 
@@ -243,78 +387,79 @@ export class HudController {
     );
 
     this.unsubs.push(
+      this.engine.events.on('PLAYER_BUSTED', ({ playerId }) => {
+        this.pa.announceBust(playerId);
+      }),
+    );
+
+    this.unsubs.push(
+      this.engine.events.on('TURRET_WINNER_CROWNED', ({ winnerId }) => {
+        this.pa.announceWinner(winnerId);
+      }),
+    );
+
+    this.unsubs.push(
+      this.engine.events.on('REVERSE_MAGNET_TRIGGERED', () => {
+        this.audio.playInverterZap();
+        this.pa.announceReverseMagnet();
+      }),
+    );
+
+    this.unsubs.push(
       this.engine.events.on('ITEM_USED', ({ itemId }) => {
         if (itemId === 'SAW') this.audio.playSawMetal();
         else if (itemId === 'BEER') this.audio.playBeerRack();
         else if (itemId === 'INVERTER') this.audio.playInverterZap();
         else if (itemId === 'MAGNIFIER') this.audio.playMagnifierHum();
+        else if (itemId === 'KEVLAR') this.audio.playShieldDeflect();
+        else if (itemId === 'HANDCUFFS') this.audio.playHandcuffLock();
         else if (itemId === 'PANIC_BUTTON') this.audio.playCylinderSpin();
         else this.audio.playHammerCock();
+
+        this.pa.announceItemUsed(itemId);
       }),
     );
 
     this.unsubs.push(
       this.engine.events.on('TARGET_SELECT_REQUIRED', ({ purpose, validTargetIds, canShootSelf }) => {
-        this.targetDock.innerHTML = '';
-
-        const row1 = document.createElement('div');
-        row1.className = 'dock-row';
-        if (purpose === 'TURRET_FIRE' && canShootSelf) {
-          const selfBtn = document.createElement('button');
-          selfBtn.className = 'hw-btn gold wide';
-          selfBtn.textContent = 'SHOOT SELF — BLANK GRANTS EXTRA SHOT (+1 DMG)';
-          selfBtn.addEventListener('click', () => this.engine.selectTarget('human'));
-          row1.appendChild(selfBtn);
-          this.targetDock.appendChild(row1);
-        }
-
-        const row2 = document.createElement('div');
-        row2.className = 'dock-row';
-        for (const id of validTargetIds) {
-          const p = this.engine.getPlayerById(id);
-          if (!p) continue;
-          const btn = document.createElement('button');
-          btn.className = 'hw-btn danger big';
-          btn.textContent = `FIRE: ${p.name.split(' ')[0]} (${p.hp}HP)`;
-          btn.addEventListener('click', () => this.engine.selectTarget(id));
-          row2.appendChild(btn);
-        }
-
-        if (purpose === 'HANDCUFFS') {
-          const cancel = document.createElement('button');
-          cancel.className = 'hw-btn subtle';
-          cancel.textContent = 'CANCEL';
-          cancel.addEventListener('click', () => this.engine.cancelTargetSelection());
-          row2.appendChild(cancel);
-        }
-        this.targetDock.appendChild(row2);
-        this.targetDock.classList.remove('hidden');
+        this.currentTargetPrompt = { purpose, validTargetIds, canShootSelf };
+        this.renderTargetDock();
 
         this.pushLog(
           purpose === 'HANDCUFFS'
-            ? 'CHOOSE AN ENFORCER TO LOCK WITH SHOCK CUFFS.'
-            : 'YOU WON THE HAND — AIM THE TURRET AT AN OPPONENT OR GAMBLE ON YOURSELF!',
+            ? '⛓ CHOOSE AN ENFORCER TO LOCK WITH SHOCK CUFFS (SKIPS DRAW & TURRET CONTROL).'
+            : '🎯 YOU WON THE HAND — USE ITEMS OR AIM THE TURRET NOW!',
           'warn',
         );
       }),
     );
 
     this.unsubs.push(
-      this.engine.events.on('REVOLVER_AIMING', () => {
+      this.engine.events.on('REVOLVER_AIMING', ({ shooterId, targetId }) => {
+        this.currentTargetPrompt = null;
         this.targetDock.classList.add('hidden');
         this.audio.playHammerCock();
+        this.pa.announceAim(shooterId, targetId);
       }),
     );
 
     this.unsubs.push(
-      this.engine.events.on('REVOLVER_FIRED', ({ shell, targetId, sawedBonus }) => {
+      this.engine.events.on('REVOLVER_FIRED', ({ shell, targetId, armorBlocked, sawedBonus, eliminated, isSelfShot }) => {
         if (shell === 'LIVE') {
-          const hitHuman = targetId === 'human';
-          this.audio.playLiveGunshot(sawedBonus, hitHuman);
-          this.triggerScreenFlash(hitHuman ? 'hit-blood' : 'muzzle');
+          if (armorBlocked) {
+            // Riot Plate blocked 100% of the bullet — metallic deflection clang & emerald flash!
+            this.audio.playShieldDeflect();
+            this.triggerScreenFlash('shield-block');
+          } else {
+            const hitHuman = targetId === 'human';
+            this.audio.playLiveGunshot(sawedBonus, hitHuman);
+            this.triggerScreenFlash(hitHuman ? 'hit-blood' : 'muzzle');
+          }
         } else {
           this.audio.playBlankClick();
         }
+
+        this.pa.announceShotOutcome(targetId, shell, armorBlocked, sawedBonus, isSelfShot, eliminated);
       }),
     );
 
@@ -333,11 +478,13 @@ export class HudController {
 
     this.unsubs.push(
       this.engine.events.on('GAME_OVER', ({ victory, reason, roundsSurvived }) => {
+        this.currentTargetPrompt = null;
         this.audio.setPanicHeartbeat(false);
         this.turnDock.classList.add('hidden');
         this.targetDock.classList.add('hidden');
         if (victory) this.audio.playVictory();
         else this.audio.playDefeat();
+        this.pa.announceGameOver(victory);
 
         this.pushLog(
           `${victory ? '🏆 VICTORY' : '💀 ELIMINATED'} (ROUND ${roundsSurvived}) — ${reason}`,
@@ -350,11 +497,11 @@ export class HudController {
     );
   }
 
-  private triggerScreenFlash(kind: 'muzzle' | 'hit-blood'): void {
+  private triggerScreenFlash(kind: 'muzzle' | 'hit-blood' | 'shield-block'): void {
     this.screenFlash.className = `screen-flash ${kind}`;
     setTimeout(() => {
       this.screenFlash.className = 'screen-flash';
-    }, 150);
+    }, kind === 'shield-block' ? 280 : 160);
   }
 
   private syncHud(state: GameStateDTO): void {
@@ -369,8 +516,36 @@ export class HudController {
     if (human) {
       const hs = calculateHandScore(human.cards);
       const hearts = '♥'.repeat(Math.max(0, human.hp)) + '♡'.repeat(Math.max(0, human.maxHp - human.hp));
-      this.hudYou.textContent = `HAND ${hs.total} · ${hearts}`;
+      const statusIcons = `${human.armor ? ' · 🛡' : ''}${human.reverseMagnet ? ' · 🧲' : ''}${human.handcuffed ? ' · ⛓' : ''}`;
+      this.hudYou.textContent = `HAND ${hs.total} · ${hearts}${statusIcons}`;
       this.audio.setPanicHeartbeat(!human.eliminated && human.hp <= 1 && state.phase !== 'GAME_OVER');
+
+      // Persistent Tactical Status Chip (Chamber Peek, Armor, Saw 2X, Fake Paint Trap, Uno Magnet)
+      const badges: string[] = [];
+      if (human.knownCurrentShell) {
+        badges.push(`🔍 CHAMBER: ${human.knownCurrentShell}`);
+      }
+      if (human.armor) {
+        badges.push('🛡 ARMOR ACTIVE');
+      }
+      if (human.sawed) {
+        badges.push('🪚 2X ARMED');
+      }
+      if (state.turretBonusDamage > 0 && state.turretControllerId === 'human') {
+        badges.push(`⚡ +${state.turretBonusDamage} DMG`);
+      }
+      if (human.reverseMagnet) {
+        badges.push('🧲 UNO ARMED');
+      }
+      if (state.shellDisguised) {
+        badges.push('🎨 DECOY PAINT');
+      }
+      if (badges.length > 0) {
+        this.hudTactical.textContent = badges.join(' · ');
+        this.hudTactical.classList.remove('hidden');
+      } else {
+        this.hudTactical.classList.add('hidden');
+      }
     }
 
     // 0% bottom UI when it's NOT your active turn!
@@ -382,7 +557,10 @@ export class HudController {
       !human?.busted;
 
     this.turnDock.classList.toggle('hidden', !isHumanTurn);
-    if (state.phase !== 'TARGET_SELECT') {
+    if (state.phase === 'TARGET_SELECT' && this.currentTargetPrompt) {
+      this.renderTargetDock();
+    } else if (state.phase !== 'TARGET_SELECT') {
+      this.currentTargetPrompt = null;
       this.targetDock.classList.add('hidden');
     }
 
@@ -413,6 +591,7 @@ export class HudController {
 
   destroy(): void {
     window.removeEventListener('keydown', this.handleKeyDown);
+    this.pa.destroy();
     for (const unsub of this.unsubs) unsub();
   }
 }

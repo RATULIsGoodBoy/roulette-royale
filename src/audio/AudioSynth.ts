@@ -46,6 +46,10 @@ export class AudioSynth {
     return this.muted;
   }
 
+  getContext(): AudioContext | null {
+    return this.ctx;
+  }
+
   setPanicHeartbeat(active: boolean): void {
     if (this.panicHeartbeatActive === active) return;
     this.panicHeartbeatActive = active;
@@ -351,6 +355,61 @@ export class AudioSynth {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.3);
+  }
+
+  playShieldDeflect(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    // Heavy metallic armor plate clang + high-pitched bullet ricochet whine
+    const clangFreqs = [620, 1290, 2140];
+    clangFreqs.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = idx === 0 ? 'triangle' : 'square';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.72, now + 0.28);
+      gain.gain.setValueAtTime(0.24 / (idx + 1), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      if (this.reverbNode) gain.connect(this.reverbNode);
+      osc.start(now);
+      osc.stop(now + 0.36);
+    });
+
+    const ricochet = this.ctx.createOscillator();
+    const rGain = this.ctx.createGain();
+    ricochet.type = 'sine';
+    ricochet.frequency.setValueAtTime(3400, now + 0.02);
+    ricochet.frequency.exponentialRampToValueAtTime(880, now + 0.32);
+    rGain.gain.setValueAtTime(0.16, now + 0.02);
+    rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+    ricochet.connect(rGain);
+    rGain.connect(this.masterGain);
+    if (this.reverbNode) rGain.connect(this.reverbNode);
+    ricochet.start(now + 0.02);
+    ricochet.stop(now + 0.36);
+  }
+
+  playHandcuffLock(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    // Steel ratchet click-click-clack
+    for (let i = 0; i < 3; i += 1) {
+      const t = now + i * 0.055;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(1950 + i * 260, t);
+      osc.frequency.exponentialRampToValueAtTime(480, t + 0.035);
+      gain.gain.setValueAtTime(0.2, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.045);
+    }
   }
 
   playVictory(): void {

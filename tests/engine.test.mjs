@@ -176,4 +176,131 @@ describe('BLACK ROOM v2.5 — PvP Automated Turret Engine & Chaotic Items', () =
     assert.equal(engine2.players.length, 4);
     assert.deepEqual(engine2.shells, engine1.shells);
   });
+
+  it('KEVLAR Riot Plate persists across rounds and blocks 100% of a 2x sawed-off LIVE shot', () => {
+    const events = new EventBus();
+    let firedPayload = null;
+    events.on('REVOLVER_FIRED', (p) => {
+      firedPayload = p;
+    });
+
+    const engine = new GameEngine(events, { timings: INSTANT_TIMINGS, rng: makeSeededRng(2026) });
+    engine.initGame({ playerName: 'RATUL', totalPlayers: 2, startingHp: 3 });
+
+    engine.phase = 'PLAYER_TURN';
+    engine.currentTurnIndex = 0;
+    const human = engine.players[0];
+    const bot1 = engine.players[1];
+    human.stood = false;
+    human.itemsUsedThisTurn = 0;
+    human.inventory = ['KEVLAR'];
+    assert.equal(engine.useItem('human', 0), true);
+    assert.equal(human.armor, true);
+
+    // Next round starts -> shield must persist!
+    engine.startRound();
+    assert.equal(human.armor, true, 'Riot Plate must persist into the next round until hit!');
+
+    // Bot 1 fires a 2x sawed-off LIVE shot at human -> Shield blocks 100% (0 damage)!
+    bot1.sawed = true;
+    engine.shells = ['LIVE', 'BLANK'];
+    const hpBefore = human.hp;
+    const result = engine.fireRevolver('bot-1', 'human', false);
+    assert.equal(result.shell, 'LIVE');
+    assert.equal(result.damage, 0);
+    assert.equal(human.hp, hpBefore);
+    assert.equal(human.armor, false);
+    assert.equal(firedPayload?.armorBlocked, true);
+  });
+
+  it('HANDCUFFS skips bot draw turn AND disqualifies cuffed bot from winning turret control that round', () => {
+    const events = new EventBus();
+    let crownedWinner = null;
+    events.on('TURRET_WINNER_CROWNED', ({ winnerId }) => {
+      crownedWinner = winnerId;
+    });
+
+    const engine = new GameEngine(events, { timings: INSTANT_TIMINGS, rng: makeSeededRng(99) });
+    engine.initGame({ playerName: 'RATUL', totalPlayers: 2, startingHp: 3 });
+
+    engine.phase = 'PLAYER_TURN';
+    engine.currentTurnIndex = 0;
+    const human = engine.players[0];
+    const bot1 = engine.players[1];
+    human.stood = false;
+    human.busted = false;
+    human.itemsUsedThisTurn = 0;
+    human.cards = [
+      { rank: '9', suit: 'S' },
+      { rank: '6', suit: 'D' },
+    ]; // 15
+    bot1.stood = false;
+    bot1.busted = false;
+    bot1.cards = [
+      { rank: 'K', suit: 'H' },
+      { rank: 'Q', suit: 'C' },
+    ]; // 20 (higher than human!)
+    human.inventory = ['HANDCUFFS'];
+
+    // Cuff bot-1 directly (only 1 opponent -> auto-applies)
+    assert.equal(engine.useItem('human', 0), true);
+    assert.equal(bot1.handcuffed, true);
+
+    // Human stands on 15 -> bot-1 is skipped AND disqualified from turret despite holding 20!
+    assert.equal(engine.playerStand('human'), true);
+    assert.equal(bot1.handcuffed, true, 'Handcuffs remain locked on bot for the entire round');
+    assert.equal(crownedWinner, 'human', 'Uncuffed human (15) must beat cuffed bot (20) for turret control!');
+    assert.equal(engine.phase, 'TARGET_SELECT');
+    assert.equal(engine.turretControllerId, 'human');
+  });
+
+  it('allows tactical turret items during TARGET_SELECT, blocks card-only items, and reloads on last-shell BEER eject', () => {
+    const events = new EventBus();
+    let reloaded = false;
+    events.on('CHAMBER_AUTO_RELOAD', () => {
+      reloaded = true;
+    });
+
+    const engine = new GameEngine(events, { timings: INSTANT_TIMINGS, rng: makeSeededRng(303) });
+    engine.initGame({ playerName: 'RATUL', totalPlayers: 2, startingHp: 3 });
+
+    engine.phase = 'PLAYER_TURN';
+    engine.currentTurnIndex = 0;
+    const human = engine.players[0];
+    const bot1 = engine.players[1];
+    human.stood = false;
+    human.cards = [{ rank: 'K', suit: 'S' }, { rank: 'Q', suit: 'D' }];
+    bot1.cards = [{ rank: '8', suit: 'H' }, { rank: '7', suit: 'C' }];
+    bot1.stood = true;
+    human.inventory = ['MAGNIFIER', 'INVERTER', 'HANDCUFFS', 'BEER'];
+    // Even if human used 2 items during card turn, winning turret resets item budget!
+    human.itemsUsedThisTurn = 2;
+    engine.shells = ['LIVE'];
+
+    engine.playerStand('human');
+    assert.equal(engine.phase, 'TARGET_SELECT');
+    assert.equal(engine.pendingTargetPurpose, 'TURRET_FIRE');
+    assert.equal(human.itemsUsedThisTurn, 0);
+
+    // Card-only item HANDCUFFS must be blocked during TARGET_SELECT
+    assert.equal(engine.useItem('human', 2), false);
+
+    // MAGNIFIER works during TARGET_SELECT and reveals LIVE
+    assert.equal(engine.useItem('human', 0), true);
+    assert.equal(human.knownCurrentShell, 'LIVE');
+
+    // INVERTER works during TARGET_SELECT and flips LIVE -> BLANK (and updates knownCurrentShell!)
+    assert.equal(engine.useItem('human', 0), true);
+    assert.equal(engine.shells[0], 'BLANK');
+    assert.equal(human.knownCurrentShell, 'BLANK');
+
+    // Reset turn item budget to also test BEER ejecting the final shell -> auto-reloads cylinder!
+    human.itemsUsedThisTurn = 0;
+    const beerIdx = human.inventory.indexOf('BEER');
+    assert.ok(beerIdx >= 0);
+    assert.equal(engine.useItem('human', beerIdx), true);
+    assert.equal(reloaded, true);
+    assert.ok(engine.shells.length >= 4);
+    assert.equal(human.knownCurrentShell, null);
+  });
 });

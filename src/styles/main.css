@@ -65,6 +65,11 @@ body {
   opacity: 1;
 }
 
+.screen-flash.shield-block {
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.14) 20%, rgba(34, 197, 94, 0.56) 100%);
+  opacity: 1;
+}
+
 /* --- TOP HUD COLUMN (Zero Overlap Guaranteed on Mobile & Desktop) --- */
 .top-hud-col {
   position: fixed;
@@ -273,6 +278,12 @@ body {
   font-size: 13px;
   padding: 8px 10px;
   background: rgba(15, 18, 24, 0.88);
+}
+
+.hw-btn.item-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+  filter: grayscale(0.65);
 }
 
 .hw-btn.subtle {

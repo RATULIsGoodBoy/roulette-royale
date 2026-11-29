@@ -67,7 +67,7 @@ export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
     id: 'HANDCUFFS',
     name: 'Shock Cuffs',
     shortCode: 'CUFF',
-    description: 'Lock an opponent’s wrists so they skip their card draw turn.',
+    description: 'Lock an opponent’s wrists: skips their draw turn AND disqualifies them from turret control this round.',
     icon: '⛓',
     color: '#94a3b8',
     requiresTarget: true,
@@ -76,7 +76,7 @@ export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
     id: 'KEVLAR',
     name: 'Riot Plate',
     shortCode: 'ARMOR',
-    description: 'Block 1 damage from the next LIVE round that hits you.',
+    description: 'Blocks 100% of the next LIVE shot that hits you (even 2x overcharged shots!).',
     icon: '🛡',
     color: '#22c55e',
   },
@@ -100,7 +100,7 @@ export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
     id: 'RIGGED_DICE',
     name: 'Loaded Fate Dice',
     shortCode: 'DICE',
-    description: 'Roll fate: 70% boost your hand to 20 or heal +1 HP; 30% wild turret spin!',
+    description: 'Roll loaded fate: heals +1 HP, boosts your hand to 20–21, or deploys emergency Riot Plate / chamber intel!',
     icon: '🎲',
     color: '#14b8a6',
   },
@@ -126,6 +126,8 @@ export const ALL_ITEM_IDS: ItemId[] = [
   'RIGGED_DICE',
   'PANIC_BUTTON',
 ];
+
+export const CARD_PHASE_ONLY_ITEMS: ItemId[] = ['HANDCUFFS', 'RIGGED_DICE', 'PANIC_BUTTON'];
 
 export type RoundModifierId =
   | 'STANDARD'

@@ -6,6 +6,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { GameEngine } from '../core/GameEngine.ts';
 import {
+  CARD_PHASE_ONLY_ITEMS,
   ITEM_CATALOG,
   type Card,
   type GameStateDTO,
@@ -162,6 +163,8 @@ export class BlackRoomScene3D {
   private playerPlaqueSurface!: RailPlaqueSurface;
   private playerPlaqueMesh!: THREE.Mesh;
   private playerMagnetProp!: THREE.Group;
+  private playerArmorProp!: THREE.Group;
+  private playerCuffProp!: THREE.Group;
 
   // Dynamic entities
   private seatRigs = new Map<string, SeatRig>();
@@ -797,6 +800,73 @@ export class BlackRoomScene3D {
     this.playerMagnetProp.position.set(1.18, TABLE_Y + 0.12, 1.98);
     this.playerMagnetProp.visible = false;
     this.scene.add(this.playerMagnetProp);
+
+    this.playerArmorProp = this.createPlayerRiotShieldMesh();
+    this.playerArmorProp.position.set(0, TABLE_Y + 0.14, 1.88);
+    this.playerArmorProp.visible = false;
+    this.scene.add(this.playerArmorProp);
+
+    this.playerCuffProp = this.createPlayerCuffMesh();
+    this.playerCuffProp.position.set(-0.62, TABLE_Y + 0.1, 1.96);
+    this.playerCuffProp.visible = false;
+    this.scene.add(this.playerCuffProp);
+  }
+
+  private createPlayerRiotShieldMesh(): THREE.Group {
+    const g = new THREE.Group();
+    const plateMat = new THREE.MeshStandardMaterial({
+      color: '#14532d',
+      emissive: '#16a34a',
+      emissiveIntensity: 0.48,
+      metalness: 0.72,
+      roughness: 0.25,
+    });
+    const visorMat = new THREE.MeshStandardMaterial({
+      color: '#86efac',
+      emissive: '#22c55e',
+      emissiveIntensity: 0.85,
+      transparent: true,
+      opacity: 0.75,
+      metalness: 0.2,
+      roughness: 0.15,
+    });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.24, 0.05), plateMat);
+    body.rotation.x = -0.25;
+    body.castShadow = true;
+
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.075, 0.062), visorMat);
+    visor.position.y = 0.045;
+    visor.rotation.x = -0.25;
+
+    const trimTop = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.032, 0.068), this.gunmetalMat);
+    trimTop.position.y = 0.11;
+    trimTop.rotation.x = -0.25;
+
+    const shieldTag = createMicroTagSprite('🛡 ARMOR ACTIVE', '#4ade80');
+    shieldTag.position.set(0, 0.25, 0);
+
+    g.add(body, visor, trimTop, shieldTag);
+    return g;
+  }
+
+  private createPlayerCuffMesh(): THREE.Group {
+    const g = new THREE.Group();
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      emissive: '#475569',
+      emissiveIntensity: 0.35,
+      metalness: 0.9,
+      roughness: 0.2,
+    });
+    const r1 = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.018, 8, 18), steelMat);
+    r1.rotation.x = Math.PI / 2;
+    r1.position.x = -0.095;
+    const r2 = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.018, 8, 18), steelMat);
+    r2.rotation.x = Math.PI / 2;
+    r2.position.x = 0.095;
+    const chain = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.02, 0.025), steelMat);
+    g.add(r1, r2, chain);
+    return g;
   }
 
   private createMagnetMesh(): THREE.Group {
@@ -1455,6 +1525,8 @@ export class BlackRoomScene3D {
     if (human) {
       this.rebuildPlayerItemTotems(human);
       this.playerMagnetProp.visible = human.reverseMagnet && !human.eliminated;
+      this.playerArmorProp.visible = human.armor && !human.eliminated;
+      this.playerCuffProp.visible = human.handcuffed && !human.eliminated;
       this.playerPlaqueMesh.visible = !inLobbyOrOver;
       if (!inLobbyOrOver) {
         const isHumanTurn =
@@ -1558,13 +1630,19 @@ export class BlackRoomScene3D {
     );
 
     this.unsubs.push(
-      this.engine.events.on('ITEM_USED', ({ itemId, ejectedShell }) => {
+      this.engine.events.on('ITEM_USED', ({ itemId, targetId, ejectedShell }) => {
         if (itemId === 'BEER' && ejectedShell) {
           this.spawnEjectedShell(ejectedShell);
         } else if (itemId === 'SAW') {
           this.barrelShroudExt.visible = false;
           this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.55, 0.35), '#f97316', 24);
           this.cameraDirector.addTrauma(0.2);
+        } else if (itemId === 'KEVLAR') {
+          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.25, 1.85), '#22c55e', 24);
+        } else if (itemId === 'HANDCUFFS') {
+          const rig = targetId ? this.seatRigs.get(targetId) : undefined;
+          const pos = rig ? rig.worldPos.clone().add(new THREE.Vector3(0, 0.65, 0)) : new THREE.Vector3(0, TABLE_Y + 0.4, 0);
+          this.spawnSparks(pos, '#cbd5e1', 22);
         } else if (itemId === 'INVERTER') {
           this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.5, 0), '#a855f7', 20);
         } else if (itemId === 'FAKE_PAINT') {
@@ -1605,7 +1683,7 @@ export class BlackRoomScene3D {
     );
 
     this.unsubs.push(
-      this.engine.events.on('REVOLVER_FIRED', ({ shell, targetId, sawedBonus, eliminated }) => {
+      this.engine.events.on('REVOLVER_FIRED', ({ shell, targetId, armorBlocked, sawedBonus, eliminated }) => {
         this.hammerCockAmount = 0;
         this.laserActive = false;
         this.cylinderSpinVel = 7.0;
@@ -1614,10 +1692,21 @@ export class BlackRoomScene3D {
         if (shell === 'LIVE') {
           this.revolverRecoil = sawedBonus ? 0.42 : 0.26;
           this.muzzleFlashLife = 0.18;
-          this.emergencyPulse = 0.95;
-          this.cameraDirector.addTrauma(targetId === 'human' ? 0.92 : sawedBonus ? 0.68 : 0.48);
-          this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.55, 0), '#ffaa33', 28);
-          this.triggerBotAnim(targetId, 'hit', 1.8);
+          if (armorBlocked) {
+            // Riot Plate deflected the round — emerald deflection spark & light recoil!
+            const rig = this.seatRigs.get(targetId);
+            const impactPos = rig
+              ? rig.worldPos.clone().add(new THREE.Vector3(0, 0.72, 0))
+              : new THREE.Vector3(0, TABLE_Y + 0.35, 1.78);
+            this.spawnSparks(impactPos, '#22c55e', 34);
+            this.cameraDirector.addTrauma(0.24);
+            this.triggerBotAnim(targetId, 'celebrate', 1.5);
+          } else {
+            this.emergencyPulse = 0.95;
+            this.cameraDirector.addTrauma(targetId === 'human' ? 0.92 : sawedBonus ? 0.68 : 0.48);
+            this.spawnSparks(new THREE.Vector3(0, TABLE_Y + 0.55, 0), '#ffaa33', 28);
+            this.triggerBotAnim(targetId, 'hit', 1.8);
+          }
         } else {
           this.revolverRecoil = 0.05;
           this.cameraDirector.addTrauma(0.1);
@@ -1785,9 +1874,16 @@ export class BlackRoomScene3D {
       if (itemHits.length > 0) {
         const totem = this.itemTotems.find((t) => t.collider === itemHits[0].object);
         if (totem) {
+          const meta = ITEM_CATALOG[totem.itemId];
+          const blockedInTurret =
+            state.phase === 'TARGET_SELECT' && CARD_PHASE_ONLY_ITEMS.includes(totem.itemId);
+          if (blockedInTurret) {
+            this.renderer.domElement.style.cursor = 'not-allowed';
+            this.callbacks.onHoverHint(`${meta.icon} ${meta.name} — USE DURING CARD DRAW TURN`);
+            return;
+          }
           this.hoveredItemIndex = totem.itemIndex;
           this.renderer.domElement.style.cursor = 'pointer';
-          const meta = ITEM_CATALOG[totem.itemId];
           this.callbacks.onHoverHint(`${meta.icon} ${meta.name}: ${meta.description}`);
           return;
         }
@@ -1906,6 +2002,10 @@ export class BlackRoomScene3D {
 
     if (this.selfShotGroup.visible) {
       this.selfShotGroup.position.y = TABLE_Y + 0.09 + Math.sin(elapsed * 3.6) * 0.025;
+    }
+
+    if (this.playerArmorProp.visible) {
+      this.playerArmorProp.position.y = TABLE_Y + 0.14 + Math.sin(elapsed * 2.8) * 0.012;
     }
 
     if (this.shellDisplayTimer > 0) {

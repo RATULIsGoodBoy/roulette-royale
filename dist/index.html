@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>BLACK ROOM v3.0 — 3D Automated Turret Circle</title>
+    <title>BLACK ROOM v3.1 — 3D Automated Turret Circle</title>
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23090b10'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23b8943c' stroke-width='4'/%3E%3Ccircle cx='32' cy='18' r='4' fill='%23dc2626'/%3E%3Ccircle cx='44' cy='25' r='4' fill='%2338bdf8'/%3E%3Ccircle cx='44' cy='39' r='4' fill='%23dc2626'/%3E%3Ccircle cx='32' cy='46' r='4' fill='%2338bdf8'/%3E%3Ccircle cx='20' cy='39' r='4' fill='%23dc2626'/%3E%3Ccircle cx='20' cy='25' r='4' fill='%2338bdf8'/%3E%3C/svg%3E"
     />
-    <script type="module" crossorigin src="./assets/index-D7YZY0Bb.js"></script>
+    <script type="module" crossorigin src="./assets/index-D-9FVUYx.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/three-cuQSJsZ9.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-DJFufwh8.css">
+    <link rel="stylesheet" crossorigin href="./assets/index-Cc2LQa8g.css">
   </head>
   <body>
     <!-- Full-Viewport Unobstructed 3D WebGL Scene -->
@@ -27,9 +27,11 @@
           <span id="hud-round" class="chip gold">BLACK ROOM</span>
           <span id="hud-shells" class="chip accent hidden">2 LIVE · 3 BLANK</span>
           <span id="hud-you" class="chip success hidden">YOU: — · ♥♥♥</span>
+          <span id="hud-tactical" class="chip gold hidden"></span>
         </div>
 
         <div class="strip-right">
+          <button id="btn-pa" class="mini-btn active" title="Toggle Airport/Station Female PA Announcer (V)">PA: MAJOR</button>
           <button id="btn-camera" class="mini-btn" title="Toggle Overhead View (C)">CAM</button>
           <button id="btn-crt" class="mini-btn active" title="Toggle CRT Filter">CRT</button>
           <button id="btn-mute" class="mini-btn" title="Toggle Sound (M)">SFX</button>

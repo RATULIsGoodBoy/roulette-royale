@@ -230,11 +230,11 @@ export class BotAI {
           this.engine.useItem(bot.id, magIdx);
         }
         const sawIdx = bot.inventory.indexOf('SAW');
-        if (sawIdx !== -1 && !bot.sawed && bot.knownCurrentShell !== 'BLANK') {
+        if (sawIdx !== -1 && !bot.sawed && bot.knownCurrentShell === 'LIVE') {
           this.engine.useItem(bot.id, sawIdx);
         }
         const invIdx = bot.inventory.indexOf('INVERTER');
-        if (invIdx !== -1 && bot.knownCurrentShell === 'BLANK' && !canShootSelf) {
+        if (invIdx !== -1 && bot.knownCurrentShell === 'BLANK' && !canShootSelf && !this.engine.shellDisguised) {
           this.engine.useItem(bot.id, invIdx);
         }
       }

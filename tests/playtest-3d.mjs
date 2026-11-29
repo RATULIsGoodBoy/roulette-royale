@@ -13,6 +13,7 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.mp3': 'audio/mpeg',
 };
 
 function startStaticServer(rootDir) {
@@ -76,30 +77,43 @@ async function runPlaytest() {
 
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForTimeout(900);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v30_01_desktop_seated.png') });
-    console.log('[PLAYTEST v3.0] Captured v30_01_desktop_seated.png');
+    await page.screenshot({ path: path.join(OUT_DIR, 'v31_01_desktop_seated.png') });
+    console.log('[PLAYTEST v3.1] Captured v31_01_desktop_seated.png');
+
+    // Verify PA toggle button cycles cleanly: PA: MAJOR -> PA: ALL -> PA: OFF -> PA: MAJOR
+    const paInitial = await page.textContent('#btn-pa');
+    await page.click('#btn-pa');
+    const paSecond = await page.textContent('#btn-pa');
+    await page.click('#btn-pa');
+    const paThird = await page.textContent('#btn-pa');
+    await page.click('#btn-pa');
+    const paFourth = await page.textContent('#btn-pa');
+    console.log(`[PLAYTEST v3.1] PA Toggle Cycle: ${paInitial} -> ${paSecond} -> ${paThird} -> ${paFourth}`);
+    if (paInitial !== 'PA: MAJOR' || paSecond !== 'PA: ALL' || paThird !== 'PA: OFF' || paFourth !== 'PA: MAJOR') {
+      errors.push(`PA toggle mismatch: ${paInitial} -> ${paSecond} -> ${paThird} -> ${paFourth}`);
+    }
 
     await page.click('#btn-deal');
     await page.waitForFunction(() => !document.getElementById('turn-dock')?.classList.contains('hidden'), {
       timeout: 15000,
     });
     await page.waitForTimeout(700);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v30_02_desktop_player_turn.png') });
-    console.log('[PLAYTEST v3.0] Captured v30_02_desktop_player_turn.png');
+    await page.screenshot({ path: path.join(OUT_DIR, 'v31_02_desktop_player_turn.png') });
+    console.log('[PLAYTEST v3.1] Captured v31_02_desktop_player_turn.png');
 
     // Toggle Overhead Top View (verify ZERO lamp blocking!)
     await page.click('#btn-camera');
     await page.waitForTimeout(1000);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v30_03_desktop_top_view.png') });
-    console.log('[PLAYTEST v3.0] Captured v30_03_desktop_top_view.png');
+    await page.screenshot({ path: path.join(OUT_DIR, 'v31_03_desktop_top_view.png') });
+    console.log('[PLAYTEST v3.1] Captured v31_03_desktop_top_view.png');
 
     // Back to Seated POV & Stand to observe clean bot turn
     await page.click('#btn-camera');
     await page.waitForTimeout(700);
     await page.click('#btn-stand');
     await page.waitForTimeout(1400);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v30_04_desktop_bot_turn.png') });
-    console.log('[PLAYTEST v3.0] Captured v30_04_desktop_bot_turn.png');
+    await page.screenshot({ path: path.join(OUT_DIR, 'v31_04_desktop_bot_turn.png') });
+    console.log('[PLAYTEST v3.1] Captured v31_04_desktop_bot_turn.png');
 
     await desktopCtx.close();
 
@@ -122,8 +136,8 @@ async function runPlaytest() {
       timeout: 15000,
     });
     await mPage.waitForTimeout(700);
-    await mPage.screenshot({ path: path.join(OUT_DIR, 'v30_05_mobile_player_turn.png') });
-    console.log('[PLAYTEST v3.0] Captured v30_05_mobile_player_turn.png');
+    await mPage.screenshot({ path: path.join(OUT_DIR, 'v31_05_mobile_player_turn.png') });
+    console.log('[PLAYTEST v3.1] Captured v31_05_mobile_player_turn.png');
 
     await mobileCtx.close();
 

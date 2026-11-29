@@ -2,6 +2,7 @@ import { EventBus } from './EventBus.ts';
 import { Persistence } from './Persistence.ts';
 import {
   ALL_ITEM_IDS,
+  CARD_PHASE_ONLY_ITEMS,
   ITEM_CATALOG,
   ROUND_MODIFIERS,
   type BotArchetype,
@@ -337,6 +338,7 @@ export class GameEngine {
       p.cards = [];
       p.stood = false;
       p.busted = false;
+      p.handcuffed = false;
       p.sawed = false;
       p.itemsUsedThisTurn = 0;
       p.knownCurrentShell = null;
@@ -422,14 +424,16 @@ export class GameEngine {
       candidate.itemsUsedThisTurn = 0;
 
       if (candidate.handcuffed) {
-        candidate.handcuffed = false;
+        // Keep candidate.handcuffed = true for the entire round so 3D cuffs stay visible
+        // AND beginTurretPhase() disqualifies them from winning turret control this round!
         candidate.stood = true;
         this.events.emit('LOG_MESSAGE', {
-          text: `${candidate.name} is SHOCK-CUFFED and forced to stand on ${calculateHandScore(candidate.cards).total}!`,
+          text: `⛓ ${candidate.name} is SHOCK-CUFFED — draw skipped & LOCKED OUT of Turret Control this round!`,
           tone: 'warn',
         });
         this.emitStateUpdate();
-        this.advanceTurn();
+        const cuffDelay = this.timings.aimDelayMs > 0 ? 950 : 0;
+        this.schedule(() => this.advanceTurn(), cuffDelay);
         return;
       }
 
@@ -447,6 +451,9 @@ export class GameEngine {
     if (this.phase !== 'PLAYER_TURN' && this.phase !== 'TURRET_CONTROL' && this.phase !== 'TARGET_SELECT') {
       return false;
     }
+    if (this.phase === 'TARGET_SELECT' && this.pendingTargetPurpose === 'HANDCUFFS') {
+      return false;
+    }
     const actor =
       this.phase === 'PLAYER_TURN'
         ? this.getCurrentPlayer()
@@ -459,6 +466,14 @@ export class GameEngine {
     if (itemIndex < 0 || itemIndex >= actor.inventory.length) return false;
 
     const itemId = actor.inventory[itemIndex];
+
+    if (this.phase !== 'PLAYER_TURN' && CARD_PHASE_ONLY_ITEMS.includes(itemId)) {
+      this.events.emit('LOG_MESSAGE', {
+        text: `Use ${ITEM_CATALOG[itemId].name} during your Card Draw turn!`,
+        tone: 'warn',
+      });
+      return false;
+    }
 
     // Handcuffs target selection if human didn't specify target
     if (itemId === 'HANDCUFFS' && !targetPlayerId) {
@@ -556,7 +571,7 @@ export class GameEngine {
       }
       case 'KEVLAR': {
         actor.armor = true;
-        detail = `${actor.name} equipped a Riot Plate (blocks 1 LIVE hit).`;
+        detail = `🛡 ${actor.name} deployed RIOT PLATE ARMOR (blocks 100% of next LIVE shot!).`;
         break;
       }
       case 'REVERSE_MAGNET': {
@@ -577,44 +592,45 @@ export class GameEngine {
       }
       case 'RIGGED_DICE': {
         diceRoll = 1 + Math.floor(this.rng() * 6);
+        const currentScore = calculateHandScore(actor.cards).total;
         if (diceRoll >= 5) {
-          // Jackpot roll: heal +1 HP (up to max) OR boost hand closer to 20
           if (actor.hp < actor.maxHp) {
             actor.hp += 1;
             actor.panic = actor.hp <= 1;
-            detail = `${actor.name} rolled a LUCKY ${diceRoll}! Defibrillator restored +1 HP!`;
+            detail = `🎲 ${actor.name} rolled a JACKPOT ${diceRoll}! Restored +1 HP!`;
           } else {
-            actor.cards = [{ rank: '10', suit: 'S' }, { rank: 'Q', suit: 'H' }];
-            detail = `${actor.name} rolled a LUCKY ${diceRoll}! Loaded Dice swapped hand to a clean 20!`;
+            actor.cards = [
+              { rank: 'A', suit: 'S' },
+              { rank: 'K', suit: 'H' },
+            ];
+            detail = `🎲 ${actor.name} rolled a JACKPOT ${diceRoll}! Loaded Dice locked hand to EXACT 21!`;
           }
         } else if (diceRoll >= 3) {
-          // Good roll: steal a random item or draw an extra item
-          if (actor.inventory.length < 4) {
+          if (currentScore < 20) {
+            actor.cards = [
+              { rank: '10', suit: 'S' },
+              { rank: 'Q', suit: 'D' },
+            ];
+            detail = `🎲 ${actor.name} rolled a ${diceRoll}! Loaded Dice upgraded hand to a clean 20!`;
+          } else if (actor.inventory.length < 4) {
             const gift = this.drawRandomItem();
             actor.inventory.push(gift);
-            detail = `${actor.name} rolled a ${diceRoll} — Fate dropped a free ${ITEM_CATALOG[gift].name}!`;
+            detail = `🎲 ${actor.name} rolled a ${diceRoll} — Fate dropped a free ${ITEM_CATALOG[gift].name}!`;
           } else {
-            detail = `${actor.name} rolled a ${diceRoll} — pockets full, safe roll!`;
+            actor.armor = true;
+            detail = `🎲 ${actor.name} rolled a ${diceRoll} — Emergency RIOT PLATE deployed!`;
           }
+        } else if (!actor.armor) {
+          actor.armor = true;
+          detail = `🎲 ${actor.name} rolled a ${diceRoll} — Emergency RIOT PLATE armor deployed!`;
         } else {
-          // Silly chaos roll (1-2): turret spins and fires a surprise warning chamber at actor!
-          detail = `${actor.name} rolled SNAKE EYES (${diceRoll})! The turret glitches and fires a chaos shot!`;
-          this.events.emit('ITEM_USED', { playerId: actor.id, itemId, detail, diceRoll });
-          this.events.emit('LOG_MESSAGE', { text: detail, tone: 'danger' });
-          this.emitStateUpdate();
-          this.events.emit('REVOLVER_AIMING', { shooterId: actor.id, targetId: actor.id, isSelfShot: true });
-          this.schedule(() => {
-            this.fireRevolver(actor.id, actor.id, true);
-            this.emitStateUpdate();
-            if (actor.eliminated || this.players[0].eliminated || this.getActivePlayers().length <= 1) {
-              if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
-                this.completeRound();
-              } else {
-                this.advanceTurn();
-              }
-            }
-          }, this.timings.aimDelayMs);
-          return true;
+          this.ensureChamberLoaded();
+          const actual = this.shells[0];
+          actor.knownCurrentShell = actual;
+          revealedShell = actual;
+          detail = actor.isBot
+            ? `🎲 ${actor.name} rolled a ${diceRoll} — scanned the turret chamber!`
+            : `🎲 ROLLED ${diceRoll} — FREE CHAMBER SCAN: Current shell is ${actual}!`;
         }
         break;
       }
@@ -622,7 +638,9 @@ export class GameEngine {
         const foes = this.getActivePlayers().filter((p) => p.id !== actor.id);
         if (foes.length > 0) {
           const unlucky = foes[Math.floor(this.rng() * foes.length)];
-          detail = `${actor.name} SLAMMED THE PANIC BUTTON! Turret spins wildly toward ${unlucky.name}!`;
+          detail = `🚨 ${actor.name} SLAMMED THE PANIC BUTTON! Turret spins wildly toward ${unlucky.name}!`;
+          // Lock phase while turret spins & fires so no race condition can occur
+          this.phase = 'BUST_ROULETTE';
           this.events.emit('ITEM_USED', { playerId: actor.id, itemId, targetId: unlucky.id, detail });
           this.events.emit('LOG_MESSAGE', { text: detail, tone: 'danger' });
           this.emitStateUpdate();
@@ -632,6 +650,12 @@ export class GameEngine {
             this.emitStateUpdate();
             if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
               this.completeRound();
+            } else {
+              this.phase = 'PLAYER_TURN';
+              this.emitStateUpdate();
+              if (actor.isBot && !actor.eliminated && !actor.stood && !actor.busted) {
+                this.events.emit('TURN_STARTED', { player: { ...actor }, state: this.getSerializableState() });
+              }
             }
           }, this.timings.aimDelayMs);
           return true;
@@ -787,15 +811,28 @@ export class GameEngine {
       return;
     }
 
-    const standing = active.filter((p) => p.stood && !p.busted);
-    if (standing.length === 0) {
-      // Everyone busted — pick random survivor or move cleanly to next round
+    const allStanding = active.filter((p) => p.stood && !p.busted);
+    if (allStanding.length === 0) {
+      // Everyone busted — move cleanly to next round
       this.events.emit('LOG_MESSAGE', {
         text: 'Everyone busted! Turret resets for the next round.',
         tone: 'warn',
       });
       this.schedule(() => this.completeRound(), this.timings.roundEndDelayMs);
       return;
+    }
+
+    // Handcuffed players are disqualified from winning turret control this round!
+    const cuffedStanding = allStanding.filter((p) => p.handcuffed);
+    const eligibleStanding = allStanding.filter((p) => !p.handcuffed);
+    const standing = eligibleStanding.length > 0 ? eligibleStanding : allStanding;
+
+    if (cuffedStanding.length > 0 && eligibleStanding.length > 0) {
+      const names = cuffedStanding.map((p) => p.name.split(' ')[0]).join(', ');
+      this.events.emit('LOG_MESSAGE', {
+        text: `⛓ ${names} disqualified from Turret Control by Shock Cuffs!`,
+        tone: 'warn',
+      });
     }
 
     // Find highest score <= 21
@@ -822,6 +859,8 @@ export class GameEngine {
       });
     }
 
+    // Reset item budget so the Turret Winner can always use tactical items before firing!
+    winner.itemsUsedThisTurn = 0;
     this.turretControllerId = winner.id;
     this.turretBonusDamage = 0;
     this.turretSelfShotUsedThisRound = false;
@@ -1066,9 +1105,10 @@ export class GameEngine {
       this.turretBonusDamage = 0;
 
       if (target.armor) {
+        // Riot Plate blocks 100% of the next LIVE shot (even 2x sawed-off / overdrive!)
         target.armor = false;
         armorBlocked = true;
-        damage = Math.max(0, damage - 1);
+        damage = 0;
       }
 
       target.hp = Math.max(0, target.hp - damage);
@@ -1081,13 +1121,13 @@ export class GameEngine {
             eliminationsScored: c.eliminationsScored + 1,
           }));
         }
-      } else {
+      } else if (!armorBlocked) {
         target.panic = target.hp <= 1;
         target.tilt = true;
       }
 
-      // Ricochet Chamber modifier: 35% chance to splash 1 spark damage to a random other survivor
-      if (this.modifier === 'RICOCHET' && this.rng() < 0.35) {
+      // Ricochet Chamber modifier: 35% chance to splash 1 spark damage to a random other survivor (unless fully deflected)
+      if (!armorBlocked && this.modifier === 'RICOCHET' && this.rng() < 0.35) {
         const bystanders = this.getActivePlayers().filter((p) => p.id !== target.id);
         if (bystanders.length > 0) {
           const splashTarget = bystanders[Math.floor(this.rng() * bystanders.length)];
@@ -1122,11 +1162,17 @@ export class GameEngine {
     });
 
     if (shell === 'LIVE') {
-      const armorMsg = armorBlocked ? ' (RIOT PLATE -1)' : '';
-      this.events.emit('LOG_MESSAGE', {
-        text: `💥 BOOM! LIVE ROUND blasts ${target?.name ?? targetId} for ${damage} HP${armorMsg}${eliminated ? ' — ELIMINATED!' : ''}`,
-        tone: 'danger',
-      });
+      if (armorBlocked) {
+        this.events.emit('LOG_MESSAGE', {
+          text: `🛡 RIOT PLATE DEFLECTED THE LIVE ROUND on ${target?.name ?? targetId}! ZERO DAMAGE!`,
+          tone: 'success',
+        });
+      } else {
+        this.events.emit('LOG_MESSAGE', {
+          text: `💥 BOOM! LIVE ROUND blasts ${target?.name ?? targetId} for ${damage} HP${eliminated ? ' — ELIMINATED!' : ''}`,
+          tone: 'danger',
+        });
+      }
     } else {
       this.events.emit('LOG_MESSAGE', {
         text: `*CLICK* BLANK — ${target?.name ?? targetId} survives!`,
