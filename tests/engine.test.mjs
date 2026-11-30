@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BotAI } from '../src/core/BotAI.ts';
+import { generateCharacterAppearance } from '../src/core/CharacterGenerator.ts';
 import { EventBus } from '../src/core/EventBus.ts';
 import { calculateHandScore, GameEngine, INSTANT_TIMINGS } from '../src/core/GameEngine.ts';
 
@@ -355,5 +356,156 @@ describe('BLACK ROOM v2.5 — PvP Automated Turret Engine & Chaotic Items', () =
 
     assert.equal(targetPrompted, true);
     assert.equal(engine.phase, 'TARGET_SELECT');
+  });
+
+  it('prevents HANDCUFFS from targeting already-busted players (Bug 1 fix)', () => {
+    const engine = new GameEngine(new EventBus(), { timings: INSTANT_TIMINGS, rng: makeSeededRng(505) });
+    engine.initGame({ playerName: 'RATUL', totalPlayers: 3, startingHp: 3 });
+
+    engine.phase = 'PLAYER_TURN';
+    engine.currentTurnIndex = 0;
+    const human = engine.players[0];
+    const bot1 = engine.players[1];
+    const bot2 = engine.players[2];
+    human.stood = false;
+    human.itemsUsedThisTurn = 0;
+    bot1.busted = true;
+    bot2.busted = false;
+    human.inventory = ['HANDCUFFS'];
+
+    // Explicit cuff on busted bot1 must fail
+    assert.equal(engine.useItem('human', 0, 'bot-1'), false);
+    // Auto-select cuff with only 1 non-busted opponent cuffs bot2 cleanly
+    assert.equal(engine.useItem('human', 0), true);
+    assert.equal(bot1.handcuffed, false);
+    assert.equal(bot2.handcuffed, true);
+  });
+
+  it('auto-stands on 21 and emits CARDS_SYNCHRONIZED when RIGGED_DICE locks hand to 21 (Bug 2 fix)', () => {
+    const events = new EventBus();
+    let syncedCards = null;
+    let perfect21 = false;
+    events.on('CARDS_SYNCHRONIZED', ({ cards }) => {
+      syncedCards = cards;
+    });
+    events.on('PERFECT_21', () => {
+      perfect21 = true;
+    });
+
+    // RNG that always rolls 6 for RIGGED_DICE
+    const engine = new GameEngine(events, { timings: INSTANT_TIMINGS, rng: () => 0.95 });
+    engine.initGame({ playerName: 'RATUL', totalPlayers: 2, startingHp: 3 });
+
+    engine.phase = 'PLAYER_TURN';
+    engine.currentTurnIndex = 0;
+    const human = engine.players[0];
+    human.stood = false;
+    human.hp = human.maxHp; // Full HP -> dice roll 6 locks hand to exact 21!
+    human.itemsUsedThisTurn = 0;
+    human.inventory = ['RIGGED_DICE'];
+
+    assert.equal(engine.useItem('human', 0), true);
+    assert.equal(calculateHandScore(human.cards).total, 21);
+    assert.equal(human.stood, true);
+    assert.equal(perfect21, true);
+    assert.ok(syncedCards && syncedCards.length === 2);
+  });
+
+  it('fools a human opponent using MAGNIFIER when a bot sprays FAKE_PAINT (Bug 3 fix)', () => {
+    const engine = new GameEngine(new EventBus(), { timings: INSTANT_TIMINGS, rng: makeSeededRng(606) });
+    engine.initGame({ playerName: 'RATUL', totalPlayers: 2, startingHp: 3 });
+
+    const human = engine.players[0];
+    const bot1 = engine.players[1];
+    engine.shells = ['LIVE', 'BLANK'];
+
+    // Bot 1 paints the LIVE shell
+    engine.phase = 'PLAYER_TURN';
+    engine.currentTurnIndex = 1;
+    bot1.stood = false;
+    bot1.itemsUsedThisTurn = 0;
+    bot1.inventory = ['FAKE_PAINT'];
+    assert.equal(engine.useItem('bot-1', 0), true);
+
+    // Human peeks with MAGNIFIER -> must be fooled into reading BLANK!
+    engine.currentTurnIndex = 0;
+    human.stood = false;
+    human.itemsUsedThisTurn = 0;
+    human.knownCurrentShell = null;
+    human.inventory = ['MAGNIFIER'];
+    assert.equal(engine.useItem('human', 0), true);
+    assert.equal(human.knownCurrentShell, 'BLANK');
+  });
+
+  it('supports ADRENALINE item stealing, Procedural Character Generator, and Player Talking', () => {
+    const events = new EventBus();
+    let dialogueEvent = null;
+    events.on('BOT_DIALOGUE', (payload) => {
+      dialogueEvent = payload;
+    });
+
+    const app = generateCharacterAppearance(12345, 0, false, 'ACE');
+    assert.equal(app.codename, 'ACE');
+    assert.ok(app.voicePitchHz >= 95 && app.voicePitchHz <= 240);
+
+    const engine = new GameEngine(events, { timings: INSTANT_TIMINGS, rng: makeSeededRng(707) });
+    engine.initGame({ playerName: 'ACE', totalPlayers: 2, startingHp: 3, humanPlayers: 2, playerSeed: 12345 });
+    assert.equal(engine.players[0].isBot, false);
+    assert.equal(engine.players[1].isBot, false);
+    assert.ok(engine.players[0].appearance.maskStyle);
+
+    // Player talking emits BOT_DIALOGUE with isHuman: true
+    assert.equal(engine.playerSay('human', 'IT IS LIVE!'), true);
+    assert.equal(dialogueEvent?.isHuman, true);
+    assert.equal(dialogueEvent?.text, 'IT IS LIVE!');
+
+    // Adrenaline steals an item from opponent
+    engine.phase = 'PLAYER_TURN';
+    engine.currentTurnIndex = 0;
+    engine.players[0].stood = false;
+    engine.players[0].itemsUsedThisTurn = 0;
+    engine.players[0].inventory = ['ADRENALINE'];
+    engine.players[1].inventory = ['SAW'];
+    assert.equal(engine.useItem('human', 0, 'human-2'), true);
+    assert.deepEqual(engine.players[0].inventory, ['SAW']);
+    assert.deepEqual(engine.players[1].inventory, []);
+  });
+
+  it('triggers Extra Combat (Coward Roulette) and Extra Round (THE WARDEN overtime boss)', () => {
+    const events = new EventBus();
+    let wardenSpawned = false;
+    events.on('EXTRA_ROUND_BOSS_ENTERED', ({ boss }) => {
+      if (boss.id === 'bot-warden') wardenSpawned = true;
+    });
+
+    const engine = new GameEngine(events, { timings: INSTANT_TIMINGS, rng: makeSeededRng(808) });
+    engine.initGame({ playerName: 'RATUL', totalPlayers: 3, startingHp: 2, enableExtraRound: true });
+
+    // Setup Coward Roulette: human wins with 20, bot-1 has 18 (target), bot-2 cowarded on 12 (<16)!
+    engine.phase = 'TURRET_CONTROL';
+    engine.turretControllerId = 'human';
+    engine.players[0].cards = [{ rank: 'K', suit: 'S' }, { rank: 'Q', suit: 'H' }];
+    engine.players[0].stood = true;
+    engine.players[1].cards = [{ rank: '10', suit: 'S' }, { rank: '8', suit: 'H' }];
+    engine.players[1].stood = true;
+    engine.players[2].cards = [{ rank: '7', suit: 'S' }, { rank: '5', suit: 'H' }];
+    engine.players[2].stood = true;
+    engine.shells = ['BLANK', 'LIVE', 'BLANK', 'LIVE'];
+
+    const bot2HpBefore = engine.players[2].hp;
+    engine.executeTurretShot('human', 'bot-1');
+    // bot-1 took BLANK -> 3 survivors remain -> Coward Roulette fires LIVE at bot-2!
+    assert.equal(engine.players[2].hp, bot2HpBefore - 1);
+
+    // Eliminate all bots -> Extra Round spawns THE WARDEN instead of ending immediately!
+    engine.players[1].hp = 0;
+    engine.players[1].eliminated = true;
+    engine.players[2].hp = 0;
+    engine.players[2].eliminated = true;
+    engine.phase = 'PLAYER_TURN';
+    engine.completeRound();
+    assert.equal(wardenSpawned, true);
+    assert.equal(engine.extraRoundTriggered, true);
+    assert.ok(engine.players.some((p) => p.id === 'bot-warden' && !p.eliminated));
   });
 });

@@ -293,8 +293,123 @@ body {
 }
 
 .hw-btn.subtle {
+  flex: 1 1 92px;
+  min-height: 42px;
+  font-size: 13px;
+  padding: 8px 10px;
+}
+
+.hw-btn.small {
   flex: 1 1 110px;
-  min-height: 44px;
+  min-height: 40px;
+  font-size: 12px;
+  padding: 7px 10px;
+}
+
+/* --- MULTIPLAYER ROOM PANEL --- */
+.mp-panel {
+  width: 100%;
+  background: rgba(10, 12, 17, 0.92);
+  border: 1px solid rgba(234, 179, 8, 0.48);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mp-status {
+  font-size: 11px;
+  font-weight: 800;
+  color: #fde047;
+  text-align: center;
+  letter-spacing: 0.06em;
+}
+
+.mp-input {
+  flex: 1 1 100px;
+  min-height: 40px;
+  background: rgba(5, 7, 10, 0.95);
+  border: 2px solid var(--border);
+  border-radius: 6px;
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  padding: 6px 8px;
+  user-select: text;
+}
+
+/* --- PLAYER TABLE TALK & QUICK-TAUNT DOCK --- */
+.talk-dock {
+  position: fixed;
+  left: 12px;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  z-index: 22;
+  width: min(310px, 42vw);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.taunt-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.taunt-chip {
+  background: rgba(12, 15, 22, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 5px;
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  padding: 4px 7px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.taunt-chip:hover {
+  border-color: var(--gold);
+  color: #fde047;
+}
+
+.talk-form {
+  display: flex;
+  gap: 5px;
+}
+
+.talk-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  background: rgba(10, 12, 18, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 6px;
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 0 9px;
+  user-select: text;
+}
+
+.taunt-send {
+  height: 36px;
+  padding: 0 11px;
+  background: rgba(14, 42, 62, 0.94);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: #e0f2fe;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
 }
 
 .hw-btn.primary {
@@ -348,5 +463,15 @@ body {
   .hw-btn.item-btn {
     min-height: 46px;
     font-size: 13px;
+  }
+  .talk-dock {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    bottom: auto;
+    top: 132px;
+  }
+  .taunt-row {
+    display: none;
   }
 }

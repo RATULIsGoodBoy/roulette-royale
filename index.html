@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>BLACK ROOM v3.1 — 3D Automated Turret Circle</title>
+    <title>BLACK ROOM v4.0 — Multiplayer 3D Turret Survival</title>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -18,44 +18,82 @@
     <!-- Muzzle Flash & Damage Vignette -->
     <div id="screen-flash" class="screen-flash"></div>
 
-    <!-- Top HUD Column: Guarantees Event Log ALWAYS sits cleanly below Top Bar on every screen size -->
+    <!-- Top HUD Column: Guarantees Event Log ALWAYS sits cleanly below Top Bar -->
     <div class="top-hud-col">
       <header class="top-strip">
         <div class="strip-left">
-          <span id="hud-round" class="chip gold">BLACK ROOM</span>
+          <span id="hud-round" class="chip gold">BLACK ROOM v4</span>
           <span id="hud-shells" class="chip accent hidden">2 LIVE · 3 BLANK</span>
           <span id="hud-you" class="chip success hidden">YOU: — · ♥♥♥</span>
           <span id="hud-tactical" class="chip gold hidden"></span>
         </div>
 
         <div class="strip-right">
-          <button id="btn-pa" class="mini-btn active" title="Toggle Airport/Station Female PA Announcer (V)">PA: MAJOR</button>
-          <button id="btn-camera" class="mini-btn" title="Toggle Overhead View (C)">CAM</button>
+          <button id="btn-pa" class="mini-btn active" title="Toggle Station PA Announcer (V)">PA: MAJOR</button>
+          <button id="btn-camera" class="mini-btn" title="Cycle Camera: 1st Person / 3rd Person / Action / Top-Down (C)">CAM: 1ST</button>
           <button id="btn-crt" class="mini-btn active" title="Toggle CRT Filter">CRT</button>
           <button id="btn-mute" class="mini-btn" title="Toggle Sound (M)">SFX</button>
           <button id="btn-exit" class="mini-btn hidden" title="Table Setup">↻</button>
         </div>
       </header>
 
-      <!-- Readable 3-Line Click-Through Event Log (Never Blocks 3D Interaction!) -->
+      <!-- Readable 3-Line Click-Through Event Log -->
       <div id="event-stack" class="event-stack" aria-live="polite">
-        <div class="event-line accent">BLACK ROOM — Last survivor wins. Tap DEAL IN to begin.</div>
+        <div class="event-line accent">BLACK ROOM v4 — Hidden Hole Cards, Extra Combat, Overtime Boss & Multiplayer.</div>
       </div>
     </div>
 
+    <!-- Compact Player Talk & Taunt Dock (Active during Matches) -->
+    <aside id="talk-dock" class="talk-dock hidden" aria-label="Table Talk & Taunts">
+      <div class="taunt-row">
+        <button class="taunt-chip" data-taunt="IT'S LIVE!">IT'S LIVE!</button>
+        <button class="taunt-chip" data-taunt="PURE BLANK.">PURE BLANK</button>
+        <button class="taunt-chip" data-taunt="I'VE GOT 21.">GOT 21</button>
+        <button class="taunt-chip" data-taunt="SHOOT ME!">SHOOT ME!</button>
+        <button class="taunt-chip" data-taunt="COWARD!">COWARD!</button>
+      </div>
+      <form id="talk-form" class="talk-form">
+        <input
+          id="talk-input"
+          class="talk-input"
+          type="text"
+          maxlength="60"
+          autocomplete="off"
+          placeholder="Say something to the table... (T)"
+        />
+        <button type="submit" class="taunt-send">TALK</button>
+      </form>
+    </aside>
+
     <!-- Lobby / Play Again Slim Edge Dock -->
     <footer id="lobby-dock" class="edge-dock">
+      <div id="mp-panel" class="mp-panel hidden">
+        <div class="mp-status" id="mp-status">OFFLINE — HOST OR JOIN A 6-CHAR ROOM CODE</div>
+        <div class="dock-row">
+          <button id="btn-mp-host" class="hw-btn accent small">HOST ROOM</button>
+          <input id="mp-code-input" class="mp-input" type="text" maxlength="8" placeholder="BR-XXXX" />
+          <button id="btn-mp-join" class="hw-btn gold small">JOIN</button>
+          <button id="btn-mp-leave" class="hw-btn danger small hidden">LEAVE</button>
+        </div>
+      </div>
+
       <div class="dock-row">
         <button id="btn-seats" class="hw-btn subtle">SEATS: 4</button>
+        <button id="btn-humans" class="hw-btn subtle" title="Local Multi-Human Pass & Play Seats">HUMANS: 1</button>
         <button id="btn-hp" class="hw-btn subtle">HP: 3</button>
-        <button id="btn-resume" class="hw-btn accent hidden">RESUME</button>
+        <button id="btn-diff" class="hw-btn subtle">HARD</button>
+      </div>
+      <div class="dock-row">
+        <button id="btn-reroll" class="hw-btn accent small" title="Procedurally Generate New 3D Character">CHAR: REROLL 🎲</button>
+        <button id="btn-mp-toggle" class="hw-btn gold small" title="Online / Cross-Tab Room Code Multiplayer">MULTIPLAYER</button>
+        <button id="btn-resume" class="hw-btn accent small hidden">RESUME</button>
       </div>
       <div class="dock-row">
         <button id="btn-deal" class="hw-btn primary wide">DEAL IN — ENTER THE CIRCLE</button>
       </div>
     </footer>
 
-    <!-- Active Player Turn Dock (ONLY visible on YOUR turn — 0% bottom UI on bot turns!) -->
+    <!-- Active Player Turn Dock -->
     <footer id="turn-dock" class="edge-dock hidden">
       <div id="item-row" class="dock-row item-row"></div>
       <div class="dock-row action-row">
@@ -64,7 +102,7 @@
       </div>
     </footer>
 
-    <!-- Turret Target Lock Dock (ONLY visible when YOU command the turret or Handcuffs) -->
+    <!-- Turret / Item Target Lock Dock -->
     <footer id="target-dock" class="edge-dock hidden"></footer>
 
     <script type="module" src="/src/main.ts"></script>

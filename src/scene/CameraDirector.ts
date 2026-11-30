@@ -1,16 +1,20 @@
 import * as THREE from 'three';
 
-export type CameraMode = 'SEATED_POV' | 'AIM_FOCUS' | 'FOCUS_SEAT' | 'OVERHEAD';
+export type UserCameraPreference = 'SEATED_POV' | 'THIRD_PERSON' | 'ACTION_CAM' | 'OVERHEAD';
+export type CameraMode = UserCameraPreference | 'AIM_FOCUS' | 'FOCUS_SEAT';
+
+const CAMERA_CYCLE: UserCameraPreference[] = ['SEATED_POV', 'THIRD_PERSON', 'ACTION_CAM', 'OVERHEAD'];
 
 export class CameraDirector {
   readonly camera: THREE.PerspectiveCamera;
   private mode: CameraMode = 'SEATED_POV';
+  private preference: UserCameraPreference = 'SEATED_POV';
   private aspect: number;
+  private activeSeatAngle = Math.PI / 2;
 
-  // Buckshot-Roulette-style grounded seated eye-level POV looking across the heavy table
-  private targetPos = new THREE.Vector3(0, 2.38, 3.65);
-  private targetLookAt = new THREE.Vector3(0, 1.05, -0.35);
-  private currentLookAt = new THREE.Vector3(0, 1.05, -0.35);
+  private targetPos = new THREE.Vector3(0, 2.38, 3.72);
+  private targetLookAt = new THREE.Vector3(0, 1.06, -0.35);
+  private currentLookAt = new THREE.Vector3(0, 1.06, -0.35);
 
   private mouseNdc = new THREE.Vector2(0, 0);
   private dragOffset = new THREE.Vector2(0, 0);
@@ -41,6 +45,12 @@ export class CameraDirector {
     this.applyModeTargets();
   }
 
+  setActiveSeatAngle(angle: number): void {
+    if (Math.abs(this.activeSeatAngle - angle) < 0.001) return;
+    this.activeSeatAngle = angle;
+    this.applyModeTargets();
+  }
+
   setMouseNdc(x: number, y: number): void {
     this.mouseNdc.set(THREE.MathUtils.clamp(x, -1, 1), THREE.MathUtils.clamp(y, -1, 1));
   }
@@ -54,6 +64,10 @@ export class CameraDirector {
     return this.mode;
   }
 
+  getPreference(): UserCameraPreference {
+    return this.preference;
+  }
+
   getTrauma(): number {
     return this.trauma;
   }
@@ -62,64 +76,115 @@ export class CameraDirector {
     this.trauma = Math.min(1.0, this.trauma + amount);
   }
 
+  private seatVector(radius: number, y: number, lateral = 0, angleOverride?: number): THREE.Vector3 {
+    const a = angleOverride ?? this.activeSeatAngle;
+    const rx = Math.cos(a);
+    const rz = Math.sin(a);
+    // Rightward tangent when facing table center
+    const tx = Math.sin(a);
+    const tz = -Math.cos(a);
+    return new THREE.Vector3(rx * radius + tx * lateral, y, rz * radius + tz * lateral);
+  }
+
   private applyModeTargets(): void {
     const portrait = this.isPortrait();
     if (this.mode === 'SEATED_POV') {
       if (portrait) {
-        // Grounded seated POV on mobile portrait: close enough to feel real, wide enough to see table + gun + enforcers
-        this.targetPos.set(0, 3.15, 4.75);
-        this.targetLookAt.set(0, 1.0, -0.2);
+        this.targetPos.copy(this.seatVector(4.75, 3.15));
+        this.targetLookAt.copy(this.seatVector(-0.2, 1.0));
       } else {
-        // Buckshot Roulette immersive seated POV at eye level across the heavy table
-        this.targetPos.set(0, 2.38, 3.72);
-        this.targetLookAt.set(0, 1.06, -0.35);
+        this.targetPos.copy(this.seatVector(3.72, 2.38));
+        this.targetLookAt.copy(this.seatVector(-0.35, 1.06));
+      }
+    } else if (this.mode === 'THIRD_PERSON') {
+      // Clean over-the-shoulder 3rd-person view framing the player's generated character, mask & headgear cleanly!
+      if (portrait) {
+        this.targetPos.copy(this.seatVector(6.45, 3.65, 1.15));
+        this.targetLookAt.copy(this.seatVector(0.25, 1.32, -0.15));
+      } else {
+        this.targetPos.copy(this.seatVector(6.1, 3.22, 1.55));
+        this.targetLookAt.copy(this.seatVector(0.15, 1.34, -0.15));
+      }
+    } else if (this.mode === 'ACTION_CAM') {
+      const a = this.activeSeatAngle + 0.55;
+      if (portrait) {
+        this.targetPos.copy(this.seatVector(5.1, 2.7, 0, a));
+        this.targetLookAt.set(0, 1.15, 0);
+      } else {
+        this.targetPos.copy(this.seatVector(4.45, 2.28, 0, a));
+        this.targetLookAt.set(0, 1.18, 0);
       }
     } else if (this.mode === 'AIM_FOCUS') {
-      // Subtle lean-in toward the center automated turret (never jarring!)
       if (portrait) {
-        this.targetPos.set(0.12, 2.65, 3.75);
-        this.targetLookAt.set(0, 1.08, 0.0);
+        this.targetPos.copy(this.seatVector(3.75, 2.65, 0.12));
+        this.targetLookAt.set(0, 1.08, 0);
       } else {
-        this.targetPos.set(0.18, 2.02, 2.85);
-        this.targetLookAt.set(0, 1.08, 0.0);
+        this.targetPos.copy(this.seatVector(2.85, 2.02, 0.18));
+        this.targetLookAt.set(0, 1.08, 0);
       }
     } else if (this.mode === 'OVERHEAD') {
-      // Clean angled overhead tactical view — positioned completely clear of any ceiling geometry!
       if (portrait) {
-        this.targetPos.set(0, 5.6, 2.75);
-        this.targetLookAt.set(0, 0.92, -0.05);
+        this.targetPos.copy(this.seatVector(2.75, 5.6));
+        this.targetLookAt.copy(this.seatVector(-0.05, 0.92));
       } else {
-        this.targetPos.set(0, 4.95, 2.35);
-        this.targetLookAt.set(0, 0.92, -0.15);
+        this.targetPos.copy(this.seatVector(2.35, 4.95));
+        this.targetLookAt.copy(this.seatVector(-0.15, 0.92));
       }
     }
   }
 
   setMode(mode: CameraMode): void {
     this.mode = mode;
+    if (mode === 'SEATED_POV' || mode === 'THIRD_PERSON' || mode === 'ACTION_CAM' || mode === 'OVERHEAD') {
+      this.preference = mode;
+    }
+    this.applyModeTargets();
+  }
+
+  restorePreferredMode(): void {
+    this.mode = this.preference;
     this.applyModeTargets();
   }
 
   focusOnPoint(point: THREE.Vector3): void {
-    if (this.mode === 'OVERHEAD') return; // Respect user's overhead camera toggle!
+    if (this.preference === 'OVERHEAD') return;
+    if (this.preference === 'THIRD_PERSON') {
+      // Keep 3rd-person shoulder framing while gently panning gaze toward the speaker/target!
+      this.focusSeatPoint.copy(point);
+      this.mode = 'THIRD_PERSON';
+      this.applyModeTargets();
+      this.targetLookAt.lerp(point, 0.32);
+      return;
+    }
+    if (this.preference === 'ACTION_CAM') {
+      this.focusSeatPoint.copy(point);
+      this.mode = 'ACTION_CAM';
+      const targetAngle = Math.atan2(point.z, point.x);
+      this.targetPos.copy(this.seatVector(4.35, 2.25, 0, targetAngle + Math.PI * 0.68));
+      this.targetLookAt.copy(point).lerp(new THREE.Vector3(0, 1.15, 0), 0.48);
+      return;
+    }
+
     this.mode = 'FOCUS_SEAT';
     this.focusSeatPoint.copy(point);
     if (this.isPortrait()) {
-      this.targetPos.set(point.x * 0.22, 2.95, 4.45);
+      this.targetPos.copy(this.seatVector(4.45, 2.95, 0)).lerp(point, 0.08);
       this.targetLookAt.set(point.x * 0.55, 1.32, point.z * 0.45);
     } else {
-      this.targetPos.set(point.x * 0.18, 2.28, 3.52);
+      this.targetPos.copy(this.seatVector(3.52, 2.28, 0)).lerp(point, 0.08);
       this.targetLookAt.set(point.x * 0.62, 1.34, point.z * 0.52);
     }
   }
 
+  cycleCameraMode(): UserCameraPreference {
+    const idx = CAMERA_CYCLE.indexOf(this.preference);
+    const next = CAMERA_CYCLE[(idx + 1) % CAMERA_CYCLE.length];
+    this.setMode(next);
+    return next;
+  }
+
   toggleOverheadView(): CameraMode {
-    if (this.mode === 'OVERHEAD') {
-      this.setMode('SEATED_POV');
-    } else {
-      this.setMode('OVERHEAD');
-    }
-    return this.mode;
+    return this.cycleCameraMode();
   }
 
   update(dt: number, elapsedSec: number): void {
@@ -128,20 +193,30 @@ export class CameraDirector {
 
     this.dragOffset.multiplyScalar(Math.exp(-dt * 1.4));
 
-    const parallaxScale = this.mode === 'OVERHEAD' ? 0.1 : 0.22;
+    const parallaxScale = this.mode === 'OVERHEAD' ? 0.1 : this.mode === 'THIRD_PERSON' ? 0.16 : 0.22;
     const desiredPos = this.targetPos.clone();
-    desiredPos.x += this.mouseNdc.x * parallaxScale + this.dragOffset.x;
+
+    if (this.mode === 'ACTION_CAM') {
+      desiredPos.x += Math.sin(elapsedSec * 0.32) * 0.42;
+      desiredPos.z += Math.cos(elapsedSec * 0.27) * 0.32;
+    }
+
+    const tx = Math.sin(this.activeSeatAngle);
+    const tz = -Math.cos(this.activeSeatAngle);
+    desiredPos.x += tx * (this.mouseNdc.x * parallaxScale + this.dragOffset.x);
+    desiredPos.z += tz * (this.mouseNdc.x * parallaxScale + this.dragOffset.x);
     desiredPos.y += this.mouseNdc.y * (parallaxScale * 0.32) + this.dragOffset.y;
-    desiredPos.y += Math.sin(elapsedSec * 1.15) * 0.015;
+    desiredPos.y += Math.sin(elapsedSec * 1.15) * 0.014;
 
     const desiredLook = this.targetLookAt.clone();
     if (this.mode === 'FOCUS_SEAT') {
       desiredLook.lerp(this.focusSeatPoint, 0.28);
     }
-    desiredLook.x += this.mouseNdc.x * 0.16 + this.dragOffset.x * 0.42;
+    desiredLook.x += tx * (this.mouseNdc.x * 0.16 + this.dragOffset.x * 0.42);
+    desiredLook.z += tz * (this.mouseNdc.x * 0.16 + this.dragOffset.x * 0.42);
     desiredLook.y += this.mouseNdc.y * 0.1;
 
-    const lerpFactor = 1 - Math.exp(-dt * 3.4);
+    const lerpFactor = 1 - Math.exp(-dt * 3.8);
     this.camera.position.lerp(desiredPos, lerpFactor);
     this.currentLookAt.lerp(desiredLook, lerpFactor);
 

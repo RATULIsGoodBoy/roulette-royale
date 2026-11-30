@@ -23,20 +23,16 @@ function bootstrap(): void {
       hud?.startMatch();
     },
     onClickHit: () => {
-      audio.resume();
-      engine.playerHit('human');
+      hud?.handleHitAction();
     },
     onClickStand: () => {
-      audio.resume();
-      engine.playerStand('human');
+      hud?.handleStandAction();
     },
     onClickItem: (itemIndex) => {
-      audio.resume();
-      engine.useItem('human', itemIndex);
+      hud?.handleUseItemAction(itemIndex);
     },
     onClickTarget: (playerId) => {
-      audio.resume();
-      engine.selectTarget(playerId);
+      hud?.handleSelectTargetAction(playerId);
     },
     onHoverHint: (hint) => {
       hud?.setHoverHint(hint);

@@ -1,3 +1,4 @@
+import { createWardenAppearance, generateCharacterAppearance } from './CharacterGenerator.ts';
 import { EventBus } from './EventBus.ts';
 import { Persistence } from './Persistence.ts';
 import {
@@ -6,6 +7,7 @@ import {
   ITEM_CATALOG,
   ROUND_MODIFIERS,
   type BotArchetype,
+  type BotReactionMood,
   type Card,
   type GameConfig,
   type GamePhase,
@@ -46,11 +48,11 @@ export interface EngineTimings {
 }
 
 const DEFAULT_TIMINGS: EngineTimings = {
-  shellLoadDelayMs: 1700,
-  bustAimDelayMs: 1100,
-  aimDelayMs: 1100,
-  postShotDelayMs: 1100,
-  roundEndDelayMs: 1300,
+  shellLoadDelayMs: 1450,
+  bustAimDelayMs: 950,
+  aimDelayMs: 950,
+  postShotDelayMs: 950,
+  roundEndDelayMs: 1150,
 };
 
 export const INSTANT_TIMINGS: EngineTimings = {
@@ -115,12 +117,19 @@ export class GameEngine {
   shells: ShellType[] = [];
   initialShellBatch: ShellType[] = [];
   shellDisguised = false;
+  shellDisguisedById: string | null = null;
   players: PlayerState[] = [];
   turretControllerId: string | null = null;
   turretBonusDamage = 0;
   turretSelfShotUsedThisRound = false;
-  pendingTargetPurpose: 'TURRET_FIRE' | 'HANDCUFFS' | null = null;
+  pendingTargetPurpose: 'TURRET_FIRE' | 'HANDCUFFS' | 'ADRENALINE' | null = null;
   pendingItemIndex: number | null = null;
+  extraRoundTriggered = false;
+  enableExtraRound = false;
+  holeCardsRevealed = false;
+  difficulty: 'HARD' | 'BRUTAL' = 'HARD';
+  private returnToTurretAfterItem = false;
+  private cowardRouletteUsedThisRound = false;
   private shoe: Card[] = [];
 
   constructor(
@@ -212,17 +221,23 @@ export class GameEngine {
     this.shoe = this.shuffle(fresh);
   }
 
+  getShoeRemainingCards(): readonly Card[] {
+    return this.shoe;
+  }
+
   private drawCard(allowJoker = true): Card {
     if (this.shoe.length < 12) {
       this.refillShoe(this.modifier === 'JOKER_FEVER' ? 4 : 0);
     }
-    let card = this.shoe.pop()!;
-    if (!allowJoker && card.rank === 'JOKER') {
-      // Keep Jokers for exciting mid-turn hits rather than silent initial deals
-      this.shoe.unshift(card);
-      card = this.shoe.pop()!;
+    if (!allowJoker) {
+      for (let i = this.shoe.length - 1; i >= 0; i -= 1) {
+        if (this.shoe[i].rank !== 'JOKER') {
+          const [picked] = this.shoe.splice(i, 1);
+          return picked;
+        }
+      }
     }
-    return card;
+    return this.shoe.pop()!;
   }
 
   private drawRandomItem(): ItemId {
@@ -232,7 +247,8 @@ export class GameEngine {
 
   generateShellBatch(minCount = 4, maxCount = 6): ShellType[] {
     const count = minCount + Math.floor(this.rng() * (maxCount - minCount + 1));
-    const minLive = Math.max(1, Math.floor(count / 3));
+    const brutalBonus = this.difficulty === 'BRUTAL' ? 1 : 0;
+    const minLive = Math.min(count - 1, Math.max(1, Math.floor(count / 3) + brutalBonus));
     const maxLive = Math.max(minLive, count - 1);
     const liveCount = minLive + Math.floor(this.rng() * (maxLive - minLive + 1));
     const blankCount = count - liveCount;
@@ -246,6 +262,7 @@ export class GameEngine {
   initGame(config: GameConfig): void {
     this.clearTimers();
     const totalPlayers = Math.max(2, Math.min(6, Math.round(config.totalPlayers)));
+    const humanPlayers = Math.max(1, Math.min(totalPlayers, Math.round(config.humanPlayers ?? 1)));
     const startingHp = Math.max(2, Math.min(5, Math.round(config.startingHp)));
 
     this.round = 1;
@@ -253,22 +270,36 @@ export class GameEngine {
     this.phase = 'SHELL_LOAD';
     this.currentTurnIndex = 0;
     this.shellDisguised = false;
+    this.shellDisguisedById = null;
     this.turretControllerId = null;
     this.turretBonusDamage = 0;
     this.turretSelfShotUsedThisRound = false;
     this.pendingTargetPurpose = null;
     this.pendingItemIndex = null;
+    this.returnToTurretAfterItem = false;
+    this.extraRoundTriggered = false;
+    this.enableExtraRound = Boolean(config.enableExtraRound);
+    this.holeCardsRevealed = false;
+    this.difficulty = config.difficulty ?? 'HARD';
+    this.cowardRouletteUsedThisRound = false;
     this.refillShoe(0);
 
+    const baseSeed = config.playerSeed ?? Math.floor(this.rng() * 0x7fffffff);
     const humanName = (config.playerName || 'YOU').trim().slice(0, 18) || 'YOU';
-    const players: PlayerState[] = [
-      {
-        id: 'human',
-        name: humanName,
-        seatIndex: 0,
+    const players: PlayerState[] = [];
+
+    for (let i = 0; i < humanPlayers; i += 1) {
+      const id = i === 0 ? 'human' : `human-${i + 1}`;
+      const label = i === 0 ? humanName : `P${i + 1} // OPERATIVE`;
+      const appearance = generateCharacterAppearance(baseSeed, i, false, i === 0 ? humanName : `P${i + 1}`);
+      players.push({
+        id,
+        name: label,
+        seatIndex: i,
         isBot: false,
         archetype: 'TACTICAL',
-        accentColor: '#38bdf8',
+        accentColor: appearance.accentColor,
+        appearance,
         hp: startingHp,
         maxHp: startingHp,
         cards: [],
@@ -284,18 +315,22 @@ export class GameEngine {
         panic: false,
         tilt: false,
         knownCurrentShell: null,
-      },
-    ];
+      });
+    }
 
-    for (let i = 1; i < totalPlayers; i += 1) {
-      const profile = BOT_PROFILES[(i - 1) % BOT_PROFILES.length];
+    for (let i = humanPlayers; i < totalPlayers; i += 1) {
+      const botOrder = i - humanPlayers;
+      const profile = BOT_PROFILES[botOrder % BOT_PROFILES.length];
+      const appearance = generateCharacterAppearance(baseSeed + 7919, i, true);
+      const generatedName = `${appearance.codename} ${appearance.title}`;
       players.push({
         id: `bot-${i}`,
-        name: profile.name,
+        name: generatedName,
         seatIndex: i,
         isBot: true,
         archetype: profile.archetype,
-        accentColor: profile.color,
+        accentColor: appearance.accentColor,
+        appearance,
         hp: startingHp,
         maxHp: startingHp,
         cards: [],
@@ -329,6 +364,59 @@ export class GameEngine {
     return this.players.filter((p) => !p.eliminated && p.hp > 0);
   }
 
+  hasActiveHuman(): boolean {
+    return this.players.some((p) => !p.isBot && !p.eliminated && p.hp > 0);
+  }
+
+  getActiveHumanActorId(): string | null {
+    if (this.phase === 'PLAYER_TURN') {
+      const cur = this.getCurrentPlayer();
+      if (cur && !cur.isBot && !cur.eliminated) return cur.id;
+    }
+    if (this.phase === 'TARGET_SELECT' || this.phase === 'TURRET_CONTROL') {
+      if (this.pendingTargetPurpose === 'HANDCUFFS' || this.pendingTargetPurpose === 'ADRENALINE') {
+        const cur = this.returnToTurretAfterItem
+          ? this.getPlayerById(this.turretControllerId ?? '')
+          : this.getCurrentPlayer();
+        if (cur && !cur.isBot && !cur.eliminated) return cur.id;
+      }
+      const ctrl = this.getPlayerById(this.turretControllerId ?? '');
+      if (ctrl && !ctrl.isBot && !ctrl.eliminated) return ctrl.id;
+    }
+    const firstAliveHuman = this.players.find((p) => !p.isBot && !p.eliminated);
+    return firstAliveHuman?.id ?? this.players[0]?.id ?? null;
+  }
+
+  getVisibleHandScore(player: PlayerState, viewerId?: string): { total: number; hidden: boolean } {
+    const full = calculateHandScore(player.cards);
+    if (
+      this.holeCardsRevealed ||
+      player.busted ||
+      player.eliminated ||
+      player.id === viewerId ||
+      full.total === 21 ||
+      player.cards.length <= 1
+    ) {
+      return { total: full.total, hidden: false };
+    }
+    const visible = calculateHandScore(player.cards.slice(1));
+    return { total: visible.total, hidden: true };
+  }
+
+  playerSay(playerId: string, text: string, mood: BotReactionMood = 'taunt'): boolean {
+    const player = this.getPlayerById(playerId);
+    const cleaned = text.trim().slice(0, 64);
+    if (!player || player.eliminated || !cleaned) return false;
+    this.events.emit('BOT_DIALOGUE', {
+      playerId: player.id,
+      seatIndex: player.seatIndex,
+      text: cleaned,
+      mood,
+      isHuman: !player.isBot,
+    });
+    return true;
+  }
+
   getPlayerById(id: string): PlayerState | undefined {
     return this.players.find((p) => p.id === id);
   }
@@ -351,14 +439,20 @@ export class GameEngine {
     this.clearTimers();
     this.phase = 'SHELL_LOAD';
     this.shellDisguised = false;
+    this.shellDisguisedById = null;
     this.turretControllerId = null;
     this.turretBonusDamage = 0;
     this.turretSelfShotUsedThisRound = false;
     this.pendingTargetPurpose = null;
     this.pendingItemIndex = null;
+    this.returnToTurretAfterItem = false;
+    this.holeCardsRevealed = false;
+    this.cowardRouletteUsedThisRound = false;
 
-    // Pick Round Wildcard Modifier (Round 1 is Standard; Round 2+ escalates!)
-    if (this.round === 1) {
+    // Pick Round Wildcard Modifier (Round 1 is Standard; Round 2+ escalates; Overtime forces deadly modifiers!)
+    if (this.extraRoundTriggered) {
+      this.modifier = this.rng() < 0.5 ? 'DOUBLE_BARREL' : 'HIGH_VOLTAGE';
+    } else if (this.round === 1) {
       this.modifier = 'STANDARD';
     } else {
       this.modifier = MODIFIER_POOL[Math.floor(this.rng() * MODIFIER_POOL.length)];
@@ -400,7 +494,7 @@ export class GameEngine {
       state: this.getSerializableState(),
     });
     this.events.emit('LOG_MESSAGE', {
-      text: `ROUND ${this.round} [${modMeta.name}] — ${live} LIVE · ${blank} BLANK loaded.`,
+      text: `${this.extraRoundTriggered ? '⚡ OVERTIME ' : ''}R${this.round} [${modMeta.name}] — ${live} LIVE · ${blank} BLANK`,
       tone: 'accent',
     });
     this.events.emit('SHELL_BATCH_REVEALED', {
@@ -410,7 +504,7 @@ export class GameEngine {
       isReload: false,
     });
 
-    // Deal 2 initial cards to each active player
+    // Deal 2 initial cards to each active player (card[0] is the hidden Hole Card until Showdown!)
     for (const p of this.getActivePlayers()) {
       const c1 = this.drawCard(false);
       const c2 = this.drawCard(false);
@@ -422,7 +516,7 @@ export class GameEngine {
         p.stood = true;
         this.events.emit('PERFECT_21', { playerId: p.id });
         this.events.emit('LOG_MESSAGE', {
-          text: `${p.name} dealt NATURAL BLACKJACK 21!`,
+          text: `${p.name} dealt NATURAL 21!`,
           tone: 'success',
         });
       }
@@ -442,7 +536,7 @@ export class GameEngine {
     if (this.phase === 'GAME_OVER' || this.phase === 'ROUND_END') return;
 
     const active = this.getActivePlayers();
-    if (active.length <= 1 || this.players[0].eliminated) {
+    if (active.length <= 1 || !this.hasActiveHuman()) {
       this.completeRound();
       return;
     }
@@ -459,15 +553,13 @@ export class GameEngine {
       candidate.itemsUsedThisTurn = 0;
 
       if (candidate.handcuffed) {
-        // Keep candidate.handcuffed = true for the entire round so 3D cuffs stay visible
-        // AND beginTurretPhase() disqualifies them from winning turret control this round!
         candidate.stood = true;
         this.events.emit('LOG_MESSAGE', {
-          text: `⛓ ${candidate.name} is SHOCK-CUFFED — draw skipped & LOCKED OUT of Turret Control this round!`,
+          text: `⛓ ${candidate.name} CUFFED — turn & turret skipped!`,
           tone: 'warn',
         });
         this.emitStateUpdate();
-        const cuffDelay = this.timings.aimDelayMs > 0 ? 950 : 0;
+        const cuffDelay = this.timings.aimDelayMs > 0 ? 750 : 0;
         this.schedule(() => this.advanceTurn(), cuffDelay);
         return;
       }
@@ -478,7 +570,7 @@ export class GameEngine {
       return;
     }
 
-    // All active players have stood or busted -> Crown Round Winner for Turret Control!
+    // All active players have stood or busted -> Reveal Hole Cards & Crown Round Winner!
     this.beginTurretPhase();
   }
 
@@ -486,7 +578,10 @@ export class GameEngine {
     if (this.phase !== 'PLAYER_TURN' && this.phase !== 'TURRET_CONTROL' && this.phase !== 'TARGET_SELECT') {
       return false;
     }
-    if (this.phase === 'TARGET_SELECT' && this.pendingTargetPurpose === 'HANDCUFFS') {
+    if (
+      this.phase === 'TARGET_SELECT' &&
+      (this.pendingTargetPurpose === 'HANDCUFFS' || this.pendingTargetPurpose === 'ADRENALINE')
+    ) {
       return false;
     }
     const actor =
@@ -495,7 +590,7 @@ export class GameEngine {
         : this.getPlayerById(this.turretControllerId ?? '');
     if (!actor || actor.id !== playerId || actor.eliminated) return false;
     if (actor.itemsUsedThisTurn >= 2) {
-      this.events.emit('LOG_MESSAGE', { text: 'Max 2 table items per turn.', tone: 'warn' });
+      this.events.emit('LOG_MESSAGE', { text: 'Max 2 items per turn.', tone: 'warn' });
       return false;
     }
     if (itemIndex < 0 || itemIndex >= actor.inventory.length) return false;
@@ -504,47 +599,86 @@ export class GameEngine {
 
     if (this.phase !== 'PLAYER_TURN' && CARD_PHASE_ONLY_ITEMS.includes(itemId)) {
       this.events.emit('LOG_MESSAGE', {
-        text: `Use ${ITEM_CATALOG[itemId].name} during your Card Draw turn!`,
+        text: `Use ${ITEM_CATALOG[itemId].name} during Card Draw!`,
         tone: 'warn',
       });
       return false;
     }
 
-    // Handcuffs target selection if human didn't specify target
-    if (itemId === 'HANDCUFFS' && !targetPlayerId) {
-      const validTargets = this.getActivePlayers()
-        .filter((p) => p.id !== actor.id && !p.handcuffed)
-        .map((p) => p.id);
-      if (validTargets.length === 0) {
-        this.events.emit('LOG_MESSAGE', { text: 'No un-cuffed opponents left to cuff.', tone: 'warn' });
+    // Handcuffs target validation (Bug 1 fix: never target already-busted players!)
+    if (itemId === 'HANDCUFFS') {
+      if (!targetPlayerId) {
+        const validTargets = this.getActivePlayers()
+          .filter((p) => p.id !== actor.id && !p.handcuffed && !p.busted)
+          .map((p) => p.id);
+        if (validTargets.length === 0) {
+          this.events.emit('LOG_MESSAGE', { text: 'No active un-cuffed opponents to cuff.', tone: 'warn' });
+          return false;
+        }
+        if (validTargets.length === 1) {
+          return this.useItem(playerId, itemIndex, validTargets[0]);
+        }
+        this.returnToTurretAfterItem = false;
+        this.phase = 'TARGET_SELECT';
+        this.pendingTargetPurpose = 'HANDCUFFS';
+        this.pendingItemIndex = itemIndex;
+        this.emitStateUpdate();
+        this.events.emit('TARGET_SELECT_REQUIRED', {
+          shooterId: actor.id,
+          purpose: 'HANDCUFFS',
+          validTargetIds: validTargets,
+          canShootSelf: false,
+        });
+        return true;
+      }
+      const explicitTarget = this.getPlayerById(targetPlayerId);
+      if (!explicitTarget || explicitTarget.eliminated || explicitTarget.handcuffed || explicitTarget.busted) {
         return false;
       }
-      if (validTargets.length === 1) {
-        return this.useItem(playerId, itemIndex, validTargets[0]);
+    }
+
+    // Adrenaline target selection: steal a random item from an opponent who holds at least 1 item!
+    if (itemId === 'ADRENALINE') {
+      if (!targetPlayerId) {
+        const validTargets = this.getActivePlayers()
+          .filter((p) => p.id !== actor.id && p.inventory.length > 0)
+          .map((p) => p.id);
+        if (validTargets.length === 0) {
+          this.events.emit('LOG_MESSAGE', { text: 'No opponent has items to steal!', tone: 'warn' });
+          return false;
+        }
+        if (validTargets.length === 1) {
+          return this.useItem(playerId, itemIndex, validTargets[0]);
+        }
+        this.returnToTurretAfterItem = this.phase === 'TARGET_SELECT' && this.pendingTargetPurpose === 'TURRET_FIRE';
+        this.phase = 'TARGET_SELECT';
+        this.pendingTargetPurpose = 'ADRENALINE';
+        this.pendingItemIndex = itemIndex;
+        this.emitStateUpdate();
+        this.events.emit('TARGET_SELECT_REQUIRED', {
+          shooterId: actor.id,
+          purpose: 'ADRENALINE',
+          validTargetIds: validTargets,
+          canShootSelf: false,
+        });
+        return true;
       }
-      this.phase = 'TARGET_SELECT';
-      this.pendingTargetPurpose = 'HANDCUFFS';
-      this.pendingItemIndex = itemIndex;
-      this.emitStateUpdate();
-      this.events.emit('TARGET_SELECT_REQUIRED', {
-        shooterId: actor.id,
-        purpose: 'HANDCUFFS',
-        validTargetIds: validTargets,
-        canShootSelf: false,
-      });
-      return true;
+      const stealTarget = this.getPlayerById(targetPlayerId);
+      if (!stealTarget || stealTarget.eliminated || stealTarget.inventory.length === 0) {
+        return false;
+      }
     }
 
     if (itemId === 'KEVLAR' && actor.armor) {
-      this.events.emit('LOG_MESSAGE', { text: 'Riot Plate is already equipped.', tone: 'warn' });
+      this.events.emit('LOG_MESSAGE', { text: 'Riot Plate already equipped.', tone: 'warn' });
       return false;
     }
     if (itemId === 'SAW' && actor.sawed) {
-      this.events.emit('LOG_MESSAGE', { text: 'Turret barrel is already overcharged!', tone: 'warn' });
+      this.events.emit('LOG_MESSAGE', { text: 'Barrel already overcharged!', tone: 'warn' });
       return false;
     }
     if (itemId === 'REVERSE_MAGNET' && actor.reverseMagnet) {
-      this.events.emit('LOG_MESSAGE', { text: 'Uno-Reverse Magnet is already armed on your seat!', tone: 'warn' });
+      this.events.emit('LOG_MESSAGE', { text: 'Uno-Reverse Magnet already armed!', tone: 'warn' });
       return false;
     }
 
@@ -555,42 +689,45 @@ export class GameEngine {
     let revealedShell: ShellType | undefined;
     let ejectedShell: ShellType | undefined;
     let diceRoll: number | undefined;
+    let lockedExact21 = false;
 
     switch (itemId) {
       case 'MAGNIFIER': {
         this.ensureChamberLoaded();
         const actual = this.shells[0];
-        // If Fake Paint is active and a bot peeks, they get tricked!
-        const perceived: ShellType =
-          actor.isBot && this.shellDisguised ? (actual === 'LIVE' ? 'BLANK' : 'LIVE') : actual;
+        // Bug 3 fix: Fake Paint fools ANY opponent (human or bot) who wasn't the painter!
+        const isFooled = this.shellDisguised && actor.id !== this.shellDisguisedById;
+        const perceived: ShellType = isFooled ? (actual === 'LIVE' ? 'BLANK' : 'LIVE') : actual;
         revealedShell = perceived;
         actor.knownCurrentShell = perceived;
         detail = actor.isBot
-          ? `${actor.name} peeked into the center turret chamber.`
-          : `SPY LOUPE: Chamber is ${actual}${this.shellDisguised ? ' (painted decoy active!)' : ''}!`;
+          ? `${actor.name} peeked the chamber.`
+          : `SPY LOUPE: Chamber reads ${perceived}!`;
         break;
       }
       case 'INVERTER': {
         this.ensureChamberLoaded();
         this.shells[0] = this.shells[0] === 'LIVE' ? 'BLANK' : 'LIVE';
         this.shellDisguised = false;
+        this.shellDisguisedById = null;
         for (const p of this.players) {
           p.knownCurrentShell = p.id === actor.id && p.knownCurrentShell ? this.shells[0] : null;
         }
-        detail = `${actor.name} zapped the turret — chamber polarity FLIPPED!`;
+        detail = `${actor.name} flipped chamber polarity!`;
         break;
       }
       case 'SAW': {
         actor.sawed = true;
-        detail = `${actor.name} overcharged the turret barrel! Next LIVE shot deals +1 extra damage!`;
+        detail = `${actor.name} overcharged the barrel (+1 DMG)!`;
         break;
       }
       case 'BEER': {
         this.ensureChamberLoaded();
         ejectedShell = this.shells.shift()!;
         this.shellDisguised = false;
+        this.shellDisguisedById = null;
         for (const p of this.players) p.knownCurrentShell = null;
-        detail = `${actor.name} popped Ejector Brew — turret spit out a ${ejectedShell} shell!`;
+        detail = `${actor.name} ejected a ${ejectedShell} shell!`;
         if (this.shells.length === 0) {
           this.reloadCylinderMidRound();
         }
@@ -598,31 +735,44 @@ export class GameEngine {
       }
       case 'HANDCUFFS': {
         const target = this.getPlayerById(targetPlayerId ?? '');
-        if (target && !target.eliminated) {
+        if (target && !target.eliminated && !target.busted) {
           target.handcuffed = true;
-          detail = `${actor.name} snapped SHOCK CUFFS onto ${target.name}!`;
+          detail = `${actor.name} cuffed ${target.name}!`;
+        }
+        break;
+      }
+      case 'ADRENALINE': {
+        const target = this.getPlayerById(targetPlayerId ?? '');
+        if (target && !target.eliminated && target.inventory.length > 0) {
+          const stealIdx = Math.floor(this.rng() * target.inventory.length);
+          const [stolen] = target.inventory.splice(stealIdx, 1);
+          if (actor.inventory.length < 4) {
+            actor.inventory.push(stolen);
+          }
+          detail = `💉 ${actor.name} stole ${ITEM_CATALOG[stolen].name} from ${target.name}!`;
         }
         break;
       }
       case 'KEVLAR': {
         actor.armor = true;
-        detail = `🛡 ${actor.name} deployed RIOT PLATE ARMOR (blocks 100% of next LIVE shot!).`;
+        detail = `🛡 ${actor.name} deployed RIOT PLATE!`;
         break;
       }
       case 'REVERSE_MAGNET': {
         actor.reverseMagnet = true;
-        detail = `${actor.name} slammed an UNO-REVERSE MAGNET onto the felt! Next incoming shot reflects 180°!`;
+        detail = `🧲 ${actor.name} armed UNO-REVERSE MAGNET!`;
         break;
       }
       case 'FAKE_PAINT': {
         this.ensureChamberLoaded();
         this.shellDisguised = true;
+        this.shellDisguisedById = actor.id;
         for (const p of this.players) {
-          if (p.isBot && p.id !== actor.id) {
+          if (p.id !== actor.id && (p.isBot || p.knownCurrentShell !== null)) {
             p.knownCurrentShell = this.shells[0] === 'LIVE' ? 'BLANK' : 'LIVE';
           }
         }
-        detail = `${actor.name} sprayed FAKE BLANK PAINT into the turret — opponents' scanners are spoofed!`;
+        detail = `🎨 ${actor.name} painted a decoy shell inside the turret!`;
         break;
       }
       case 'RIGGED_DICE': {
@@ -632,13 +782,20 @@ export class GameEngine {
           if (actor.hp < actor.maxHp) {
             actor.hp += 1;
             actor.panic = actor.hp <= 1;
-            detail = `🎲 ${actor.name} rolled a JACKPOT ${diceRoll}! Restored +1 HP!`;
+            detail = `🎲 ${actor.name} rolled ${diceRoll} — +1 HP!`;
           } else {
             actor.cards = [
               { rank: 'A', suit: 'S' },
               { rank: 'K', suit: 'H' },
             ];
-            detail = `🎲 ${actor.name} rolled a JACKPOT ${diceRoll}! Loaded Dice locked hand to EXACT 21!`;
+            actor.stood = true;
+            lockedExact21 = true;
+            this.events.emit('CARDS_SYNCHRONIZED', {
+              playerId: actor.id,
+              cards: actor.cards.map((c) => ({ ...c })),
+            });
+            this.events.emit('PERFECT_21', { playerId: actor.id });
+            detail = `🎲 ${actor.name} rolled ${diceRoll} — locked EXACT 21!`;
           }
         } else if (diceRoll >= 3) {
           if (currentScore < 20) {
@@ -646,26 +803,36 @@ export class GameEngine {
               { rank: '10', suit: 'S' },
               { rank: 'Q', suit: 'D' },
             ];
-            detail = `🎲 ${actor.name} rolled a ${diceRoll}! Loaded Dice upgraded hand to a clean 20!`;
+            this.events.emit('CARDS_SYNCHRONIZED', {
+              playerId: actor.id,
+              cards: actor.cards.map((c) => ({ ...c })),
+            });
+            detail = `🎲 ${actor.name} rolled ${diceRoll} — upgraded hand to 20!`;
           } else if (actor.inventory.length < 4) {
             const gift = this.drawRandomItem();
             actor.inventory.push(gift);
-            detail = `🎲 ${actor.name} rolled a ${diceRoll} — Fate dropped a free ${ITEM_CATALOG[gift].name}!`;
+            detail = `🎲 ${actor.name} rolled ${diceRoll} — got ${ITEM_CATALOG[gift].name}!`;
           } else {
             actor.armor = true;
-            detail = `🎲 ${actor.name} rolled a ${diceRoll} — Emergency RIOT PLATE deployed!`;
+            detail = `🎲 ${actor.name} rolled ${diceRoll} — deployed RIOT PLATE!`;
           }
         } else if (!actor.armor) {
           actor.armor = true;
-          detail = `🎲 ${actor.name} rolled a ${diceRoll} — Emergency RIOT PLATE armor deployed!`;
+          detail = `🎲 ${actor.name} rolled ${diceRoll} — deployed RIOT PLATE!`;
         } else {
           this.ensureChamberLoaded();
           const actual = this.shells[0];
-          actor.knownCurrentShell = actual;
-          revealedShell = actual;
+          const perceived: ShellType =
+            this.shellDisguised && actor.id !== this.shellDisguisedById
+              ? actual === 'LIVE'
+                ? 'BLANK'
+                : 'LIVE'
+              : actual;
+          actor.knownCurrentShell = perceived;
+          revealedShell = perceived;
           detail = actor.isBot
-            ? `🎲 ${actor.name} rolled a ${diceRoll} — scanned the turret chamber!`
-            : `🎲 ROLLED ${diceRoll} — FREE CHAMBER SCAN: Current shell is ${actual}!`;
+            ? `🎲 ${actor.name} rolled ${diceRoll} — scanned chamber.`
+            : `🎲 ROLLED ${diceRoll} — CHAMBER: ${perceived}!`;
         }
         break;
       }
@@ -673,25 +840,26 @@ export class GameEngine {
         const foes = this.getActivePlayers().filter((p) => p.id !== actor.id);
         if (foes.length > 0) {
           const unlucky = foes[Math.floor(this.rng() * foes.length)];
-          detail = `🚨 ${actor.name} SLAMMED THE PANIC BUTTON! Turret spins wildly toward ${unlucky.name}!`;
-          // Lock phase while turret spins & fires so no race condition can occur
+          detail = `🚨 ${actor.name} SLAMMED PANIC BUTTON → ${unlucky.name}!`;
           this.phase = 'BUST_ROULETTE';
           this.events.emit('ITEM_USED', { playerId: actor.id, itemId, targetId: unlucky.id, detail });
           this.events.emit('LOG_MESSAGE', { text: detail, tone: 'danger' });
           this.emitStateUpdate();
-          const preAimDelay = this.timings.aimDelayMs > 0 ? 250 : 0;
+          const preAimDelay = this.timings.aimDelayMs > 0 ? 220 : 0;
           this.schedule(() => {
             this.events.emit('REVOLVER_AIMING', { shooterId: actor.id, targetId: unlucky.id, isSelfShot: false });
             this.schedule(() => {
               this.fireRevolver(actor.id, unlucky.id, false);
               this.emitStateUpdate();
               this.schedule(() => {
-                if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
+                if (!this.hasActiveHuman() || this.getActivePlayers().length <= 1) {
                   this.completeRound();
                 } else {
                   this.phase = 'PLAYER_TURN';
                   this.emitStateUpdate();
-                  if (actor.isBot && !actor.eliminated && !actor.stood && !actor.busted) {
+                  if (actor.eliminated || actor.stood || actor.busted) {
+                    this.advanceTurn();
+                  } else if (actor.isBot) {
                     this.events.emit('TURN_STARTED', { player: { ...actor }, state: this.getSerializableState() });
                   }
                 }
@@ -700,7 +868,7 @@ export class GameEngine {
           }, preAimDelay);
           return true;
         }
-        detail = `${actor.name} slammed the Panic Button — nobody else left!`;
+        detail = `${actor.name} slammed Panic Button — no targets!`;
         break;
       }
     }
@@ -716,10 +884,19 @@ export class GameEngine {
     });
     this.events.emit('LOG_MESSAGE', {
       text: detail || `${actor.name} used ${ITEM_CATALOG[itemId].name}.`,
-      tone: itemId === 'SAW' || itemId === 'HANDCUFFS' || itemId === 'REVERSE_MAGNET' ? 'danger' : 'accent',
+      tone:
+        itemId === 'SAW' || itemId === 'HANDCUFFS' || itemId === 'REVERSE_MAGNET' || itemId === 'ADRENALINE'
+          ? 'danger'
+          : 'accent',
     });
 
     this.emitStateUpdate();
+
+    // Bug 2 fix: if RIGGED_DICE locked hand to 21 during PLAYER_TURN, auto-advance turn cleanly!
+    if (lockedExact21 && this.phase === 'PLAYER_TURN' && this.getCurrentPlayer()?.id === actor.id) {
+      this.advanceTurn();
+    }
+
     return true;
   }
 
@@ -751,7 +928,6 @@ export class GameEngine {
 
     this.events.emit('CARD_DEALT', { playerId: player.id, card, handScore: score, isInitial: false });
 
-    // Mystery JOKER Card! Instant 21 + bonus chaotic item!
     if (card.rank === 'JOKER') {
       player.stood = true;
       let bonusItem: ItemId | null = null;
@@ -762,7 +938,7 @@ export class GameEngine {
       this.events.emit('JOKER_DRAWN', { playerId: player.id, bonusItem });
       this.events.emit('PERFECT_21', { playerId: player.id });
       this.events.emit('LOG_MESSAGE', {
-        text: `🃏 MYSTERY JOKER! ${player.name} snaps to instant 21${bonusItem ? ` + ${ITEM_CATALOG[bonusItem].name}` : ''}!`,
+        text: `🃏 JOKER! ${player.name} → 21${bonusItem ? ` + ${ITEM_CATALOG[bonusItem].name}` : ''}!`,
         tone: 'success',
       });
       this.emitStateUpdate();
@@ -770,8 +946,9 @@ export class GameEngine {
       return true;
     }
 
+    const visibleInfo = this.getVisibleHandScore(player, player.isBot ? undefined : player.id);
     this.events.emit('LOG_MESSAGE', {
-      text: `${player.name} HIT → ${card.rank}${this.suitSymbol(card.suit)} (${score.total})`,
+      text: `${player.name} HIT → ${card.rank}${this.suitSymbol(card.suit)} (${visibleInfo.hidden ? `?+${visibleInfo.total}` : score.total})`,
       tone: 'info',
     });
 
@@ -779,7 +956,7 @@ export class GameEngine {
       player.stood = true;
       this.events.emit('PERFECT_21', { playerId: player.id });
       this.events.emit('LOG_MESSAGE', {
-        text: `BLACKJACK 21! ${player.name} locks in for turret control!`,
+        text: `BLACKJACK 21! ${player.name} locks in!`,
         tone: 'success',
       });
       this.emitStateUpdate();
@@ -788,26 +965,25 @@ export class GameEngine {
     }
 
     if (score.total > 21) {
-      // NEW RULE: Bust = Instant Automated Turret Roulette (NO automatic math HP damage!)
       player.busted = true;
       player.tilt = true;
       this.phase = 'BUST_ROULETTE';
 
       this.events.emit('PLAYER_BUSTED', { playerId: player.id, score: score.total });
       this.events.emit('LOG_MESSAGE', {
-        text: `BUST (${score.total})! Automated Turret locks onto ${player.name} for Instant Roulette!`,
+        text: `BUST (${score.total})! Turret locks on ${player.name}!`,
         tone: 'danger',
       });
       this.emitStateUpdate();
 
-      const preAimDelay = this.timings.bustAimDelayMs > 0 ? 250 : 0;
+      const preAimDelay = this.timings.bustAimDelayMs > 0 ? 220 : 0;
       this.schedule(() => {
         this.events.emit('REVOLVER_AIMING', { shooterId: player.id, targetId: player.id, isSelfShot: true });
         this.schedule(() => {
           this.fireRevolver(player.id, player.id, true);
           this.emitStateUpdate();
           this.schedule(() => {
-            if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
+            if (!this.hasActiveHuman() || this.getActivePlayers().length <= 1) {
               this.completeRound();
             } else {
               this.phase = 'PLAYER_TURN';
@@ -835,9 +1011,10 @@ export class GameEngine {
 
     player.stood = true;
     const score = calculateHandScore(player.cards).total;
+    const visibleInfo = this.getVisibleHandScore(player, player.isBot ? undefined : player.id);
     this.events.emit('PLAYER_STOOD', { playerId: player.id, score });
     this.events.emit('LOG_MESSAGE', {
-      text: `${player.name} STOOD on ${score}.`,
+      text: `${player.name} STOOD (${visibleInfo.hidden ? `?+${visibleInfo.total}` : score}).`,
       tone: 'info',
     });
 
@@ -847,29 +1024,31 @@ export class GameEngine {
   }
 
   private beginTurretPhase(): void {
+    // Showdown: reveal all hidden hole cards!
+    this.holeCardsRevealed = true;
+
     const active = this.getActivePlayers();
-    if (this.players[0].eliminated || active.length <= 1) {
+    if (!this.hasActiveHuman() || active.length <= 1) {
       this.completeRound();
       return;
     }
 
     const allStanding = active.filter((p) => p.stood && !p.busted);
     if (allStanding.length === 0) {
-      // Everyone busted — announce reset and move cleanly to next round
       this.events.emit('TURRET_WINNER_CROWNED', {
         winnerId: null,
         score: 0,
         isTieBreak: false,
       });
       this.events.emit('LOG_MESSAGE', {
-        text: 'Everyone busted! Turret resets for the next round.',
+        text: 'Everyone busted! Turret resets.',
         tone: 'warn',
       });
+      this.emitStateUpdate();
       this.schedule(() => this.completeRound(), this.timings.roundEndDelayMs);
       return;
     }
 
-    // Handcuffed players are disqualified from winning turret control this round!
     const cuffedStanding = allStanding.filter((p) => p.handcuffed);
     const eligibleStanding = allStanding.filter((p) => !p.handcuffed);
     const standing = eligibleStanding.length > 0 ? eligibleStanding : allStanding;
@@ -877,12 +1056,11 @@ export class GameEngine {
     if (cuffedStanding.length > 0 && eligibleStanding.length > 0) {
       const names = cuffedStanding.map((p) => p.name.split(' ')[0]).join(', ');
       this.events.emit('LOG_MESSAGE', {
-        text: `⛓ ${names} disqualified from Turret Control by Shock Cuffs!`,
+        text: `⛓ ${names} locked out by Shock Cuffs!`,
         tone: 'warn',
       });
     }
 
-    // Find highest score <= 21
     const sorted = [...standing].sort(
       (a, b) => calculateHandScore(b.cards).total - calculateHandScore(a.cards).total,
     );
@@ -892,21 +1070,50 @@ export class GameEngine {
     let winner = tiedWinners[0];
     let isTieBreak = false;
     if (tiedWinners.length > 1) {
-      // Fate Tiebreaker: turret spins randomly to crown one of the tied winners!
       isTieBreak = true;
       winner = tiedWinners[Math.floor(this.rng() * tiedWinners.length)];
-      this.events.emit('LOG_MESSAGE', {
-        text: `TIE AT ${bestScore}! Turret fate-spin crowns ${winner.name} as Round Winner!`,
-        tone: 'warn',
-      });
+
+      // EXTRA COMBAT 1: Sudden-Death Tiebreaker Graze!
+      // Losing tied contenders take a 1-HP spark graze if the chamber is hot (blocked by Riot Plate).
+      const hotChamber = this.shells[0] === 'LIVE';
+      if (hotChamber) {
+        for (const loser of tiedWinners) {
+          if (loser.id === winner.id || loser.eliminated) continue;
+          if (loser.armor) {
+            loser.armor = false;
+            this.events.emit('LOG_MESSAGE', {
+              text: `⚔ TIE AT ${bestScore}! ${loser.name}'s Riot Plate blocked the Sudden-Death graze!`,
+              tone: 'accent',
+            });
+          } else {
+            loser.hp = Math.max(0, loser.hp - 1);
+            if (loser.hp <= 0) loser.eliminated = true;
+            else loser.panic = loser.hp <= 1;
+            this.events.emit('LOG_MESSAGE', {
+              text: `⚔ SUDDEN-DEATH TIE AT ${bestScore}! Spark grazes ${loser.name} (-1 HP) — ${winner.name} takes turret!`,
+              tone: 'danger',
+            });
+          }
+        }
+      } else {
+        this.events.emit('LOG_MESSAGE', {
+          text: `⚔ TIE AT ${bestScore}! Fate-spin crowns ${winner.name}!`,
+          tone: 'warn',
+        });
+      }
+
+      if (!this.hasActiveHuman() || this.getActivePlayers().length <= 1) {
+        this.emitStateUpdate();
+        this.completeRound();
+        return;
+      }
     } else {
       this.events.emit('LOG_MESSAGE', {
-        text: `${winner.name} WINS THE HAND (${bestScore}) and takes control of the Center Turret!`,
+        text: `🎯 ${winner.name} WINS (${bestScore}) — TURRET CONTROL!`,
         tone: 'success',
       });
     }
 
-    // Reset item budget so the Turret Winner can always use tactical items before firing!
     winner.itemsUsedThisTurn = 0;
     this.turretControllerId = winner.id;
     this.turretBonusDamage = 0;
@@ -920,7 +1127,7 @@ export class GameEngine {
     });
     this.emitStateUpdate();
 
-    const prePromptDelay = this.timings.aimDelayMs > 0 ? 250 : 0;
+    const prePromptDelay = this.timings.aimDelayMs > 0 ? 220 : 0;
     this.schedule(() => {
       this.promptTurretController();
     }, prePromptDelay);
@@ -928,7 +1135,7 @@ export class GameEngine {
 
   private promptTurretController(): void {
     if (this.phase === 'GAME_OVER' || this.phase === 'ROUND_END') return;
-    if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
+    if (!this.hasActiveHuman() || this.getActivePlayers().length <= 1) {
       this.completeRound();
       return;
     }
@@ -948,7 +1155,6 @@ export class GameEngine {
       return;
     }
 
-    // Winner can shoot themselves for an Extra Shot gamble (once per round, or unlimited while surviving!)
     const canShootSelf = !this.turretSelfShotUsedThisRound;
 
     if (!controller.isBot) {
@@ -988,6 +1194,23 @@ export class GameEngine {
       return false;
     }
 
+    if (purpose === 'ADRENALINE') {
+      const idx = this.pendingItemIndex;
+      const restoreTurret = this.returnToTurretAfterItem;
+      const actor = restoreTurret
+        ? this.getPlayerById(this.turretControllerId ?? '')
+        : this.getCurrentPlayer();
+      this.phase = restoreTurret ? 'TURRET_CONTROL' : 'PLAYER_TURN';
+      this.pendingTargetPurpose = null;
+      this.pendingItemIndex = null;
+      this.returnToTurretAfterItem = false;
+      const ok = actor && idx !== null ? this.useItem(actor.id, idx, targetId) : false;
+      if (restoreTurret) {
+        this.promptTurretController();
+      }
+      return ok;
+    }
+
     if (purpose === 'TURRET_FIRE') {
       const controllerId = this.turretControllerId;
       if (!controllerId) return false;
@@ -1005,11 +1228,20 @@ export class GameEngine {
   }
 
   cancelTargetSelection(): void {
-    if (this.phase === 'TARGET_SELECT' && this.pendingTargetPurpose === 'HANDCUFFS') {
-      this.phase = 'PLAYER_TURN';
+    if (
+      this.phase === 'TARGET_SELECT' &&
+      (this.pendingTargetPurpose === 'HANDCUFFS' || this.pendingTargetPurpose === 'ADRENALINE')
+    ) {
+      const restoreTurret = this.returnToTurretAfterItem;
       this.pendingTargetPurpose = null;
       this.pendingItemIndex = null;
-      this.emitStateUpdate();
+      this.returnToTurretAfterItem = false;
+      if (restoreTurret) {
+        this.promptTurretController();
+      } else {
+        this.phase = 'PLAYER_TURN';
+        this.emitStateUpdate();
+      }
     }
   }
 
@@ -1024,7 +1256,6 @@ export class GameEngine {
     const isSelfShot = shooter.id === target.id;
     let finalTargetId = target.id;
 
-    // Check Uno-Reverse Magnet on opponent target!
     if (!isSelfShot && target.reverseMagnet) {
       target.reverseMagnet = false;
       finalTargetId = shooter.id;
@@ -1033,14 +1264,14 @@ export class GameEngine {
         reflectedTargetId: shooter.id,
       });
       this.events.emit('LOG_MESSAGE', {
-        text: `🧲 UNO-REVERSE MAGNET! ${target.name} yanked the turret 180° back at ${shooter.name}!`,
+        text: `🧲 UNO-REVERSE! ${target.name} reflected turret back at ${shooter.name}!`,
         tone: 'danger',
       });
     } else {
       this.events.emit('LOG_MESSAGE', {
         text: isSelfShot
-          ? `${shooter.name} gambles on a SELF-SHOT for an Extra Shot!`
-          : `${shooter.name} locks the center turret onto ${target.name}...`,
+          ? `${shooter.name} gambles on a SELF-SHOT!`
+          : `${shooter.name} locks turret on ${target.name}...`,
         tone: isSelfShot ? 'accent' : 'warn',
       });
     }
@@ -1055,13 +1286,12 @@ export class GameEngine {
       const result = this.fireRevolver(shooter.id, finalTargetId, finalTargetId === shooter.id);
       this.emitStateUpdate();
 
-      if (this.players[0].eliminated || this.getActivePlayers().length <= 1) {
+      if (!this.hasActiveHuman() || this.getActivePlayers().length <= 1) {
         this.schedule(() => this.completeRound(), this.timings.postShotDelayMs);
         return;
       }
 
-      // WINNER SELF-SHOT GAMBLE REWARD:
-      // If Round Winner intentionally aimed at themselves and clicked BLANK -> EXTRA SHOT + BONUS ITEM + BONUS DAMAGE!
+      // WINNER SELF-SHOT GAMBLE REWARD
       if (isSelfShot && finalTargetId === shooter.id && result.shell === 'BLANK' && !shooter.eliminated) {
         this.turretSelfShotUsedThisRound = true;
         const extraDmg = this.modifier === 'HIGH_VOLTAGE' ? 2 : 1;
@@ -1085,7 +1315,7 @@ export class GameEngine {
           bonusDamage: this.turretBonusDamage,
         });
         this.events.emit('LOG_MESSAGE', {
-          text: `🔥 CLICK BLANK! ${shooter.name} wins an EXTRA SHOT (+${extraDmg} DMG)${bonusItem ? ` & ${ITEM_CATALOG[bonusItem].name}` : ''}!`,
+          text: `🔥 BLANK! ${shooter.name} wins EXTRA SHOT (+${extraDmg} DMG)${bonusItem ? ` & ${ITEM_CATALOG[bonusItem].name}` : ''}!`,
           tone: 'success',
         });
         this.emitStateUpdate();
@@ -1094,7 +1324,44 @@ export class GameEngine {
         return;
       }
 
-      // Otherwise turret firing turn ends -> proceed to next round cleanly!
+      // EXTRA COMBAT 2: Coward's Grazing Roulette!
+      // If 3+ survivors remain, any non-busted player who hid behind a cowardly hand (<16) faces a secondary turret check!
+      if (!this.cowardRouletteUsedThisRound && this.getActivePlayers().length >= 3) {
+        const cowards = this.getActivePlayers()
+          .filter(
+            (p) =>
+              p.id !== shooter.id &&
+              p.id !== finalTargetId &&
+              p.stood &&
+              !p.busted &&
+              calculateHandScore(p.cards).total < 16,
+          )
+          .sort((a, b) => calculateHandScore(a.cards).total - calculateHandScore(b.cards).total);
+
+        if (cowards.length > 0) {
+          this.cowardRouletteUsedThisRound = true;
+          const coward = cowards[0];
+          const cowardScore = calculateHandScore(coward.cards).total;
+          this.events.emit('LOG_MESSAGE', {
+            text: `⚠ COWARD'S ROULETTE! ${coward.name} hid on ${cowardScore} — secondary turret strike!`,
+            tone: 'danger',
+          });
+          this.schedule(() => {
+            this.events.emit('REVOLVER_AIMING', {
+              shooterId: coward.id,
+              targetId: coward.id,
+              isSelfShot: true,
+            });
+            this.schedule(() => {
+              this.fireRevolver(coward.id, coward.id, true);
+              this.emitStateUpdate();
+              this.schedule(() => this.completeRound(), this.timings.roundEndDelayMs);
+            }, this.timings.aimDelayMs);
+          }, this.timings.postShotDelayMs);
+          return;
+        }
+      }
+
       this.schedule(() => this.completeRound(), this.timings.roundEndDelayMs);
     }, this.timings.aimDelayMs);
   }
@@ -1108,7 +1375,9 @@ export class GameEngine {
   private reloadCylinderMidRound(): void {
     const batch = this.generateShellBatch(4, 6);
     this.shells = [...batch];
+    this.initialShellBatch = [...batch];
     this.shellDisguised = false;
+    this.shellDisguisedById = null;
     const { live, blank } = this.getShellCounts();
     for (const p of this.players) p.knownCurrentShell = null;
     this.events.emit('CHAMBER_AUTO_RELOAD', {
@@ -1123,7 +1392,7 @@ export class GameEngine {
       isReload: true,
     });
     this.events.emit('LOG_MESSAGE', {
-      text: `TURRET AUTO-RELOAD: ${live} LIVE · ${blank} BLANK!`,
+      text: `AUTO-RELOAD: ${live} LIVE · ${blank} BLANK!`,
       tone: 'accent',
     });
   }
@@ -1139,6 +1408,7 @@ export class GameEngine {
     const target = this.getPlayerById(targetId);
     const shell = this.shells.shift()!;
     this.shellDisguised = false;
+    this.shellDisguisedById = null;
 
     for (const p of this.players) p.knownCurrentShell = null;
 
@@ -1155,7 +1425,6 @@ export class GameEngine {
       this.turretBonusDamage = 0;
 
       if (target.armor) {
-        // Riot Plate blocks 100% of the next LIVE shot (even 2x sawed-off / overdrive!)
         target.armor = false;
         armorBlocked = true;
         damage = 0;
@@ -1176,23 +1445,30 @@ export class GameEngine {
         target.tilt = true;
       }
 
-      // Ricochet Chamber modifier: 35% chance to splash 1 spark damage to a random other survivor (unless fully deflected)
       if (!armorBlocked && this.modifier === 'RICOCHET' && this.rng() < 0.35) {
         const bystanders = this.getActivePlayers().filter((p) => p.id !== target.id);
         if (bystanders.length > 0) {
           const splashTarget = bystanders[Math.floor(this.rng() * bystanders.length)];
           ricochetVictimId = splashTarget.id;
           splashTarget.hp = Math.max(0, splashTarget.hp - 1);
-          if (splashTarget.hp <= 0) splashTarget.eliminated = true;
-          else splashTarget.panic = splashTarget.hp <= 1;
+          if (splashTarget.hp <= 0) {
+            splashTarget.eliminated = true;
+            if (shooter && !shooter.isBot && splashTarget.id !== shooter.id) {
+              Persistence.updateCareer((c) => ({
+                ...c,
+                eliminationsScored: c.eliminationsScored + 1,
+              }));
+            }
+          } else {
+            splashTarget.panic = splashTarget.hp <= 1;
+          }
           this.events.emit('LOG_MESSAGE', {
-            text: `💥 RICOCHET SPARK! Stray shrapnel clips ${splashTarget.name} for 1 HP!`,
+            text: `💥 RICOCHET! Shrapnel clips ${splashTarget.name} (-1 HP)!`,
             tone: 'danger',
           });
         }
       }
     } else if (shell === 'BLANK') {
-      // Blank resets sawed but preserves turretBonusDamage if self-shot succeeded
       if (!isSelfShot) this.turretBonusDamage = 0;
     }
 
@@ -1214,20 +1490,25 @@ export class GameEngine {
     if (shell === 'LIVE') {
       if (armorBlocked) {
         this.events.emit('LOG_MESSAGE', {
-          text: `🛡 RIOT PLATE DEFLECTED THE LIVE ROUND on ${target?.name ?? targetId}! ZERO DAMAGE!`,
+          text: `🛡 RIOT PLATE DEFLECTED LIVE ROUND on ${target?.name ?? targetId}!`,
           tone: 'success',
         });
       } else {
         this.events.emit('LOG_MESSAGE', {
-          text: `💥 BOOM! LIVE ROUND blasts ${target?.name ?? targetId} for ${damage} HP${eliminated ? ' — ELIMINATED!' : ''}`,
+          text: `💥 LIVE HIT! ${target?.name ?? targetId} -${damage} HP${eliminated ? ' — FLATLINED!' : ''}`,
           tone: 'danger',
         });
       }
     } else {
       this.events.emit('LOG_MESSAGE', {
-        text: `*CLICK* BLANK — ${target?.name ?? targetId} survives!`,
+        text: `*CLICK* BLANK — ${target?.name ?? targetId} lives!`,
         tone: 'success',
       });
+    }
+
+    // Bug 5 fix: auto-reload immediately when cylinder empties so HUD never shows 0 LIVE · 0 BLANK!
+    if (this.shells.length === 0) {
+      this.reloadCylinderMidRound();
     }
 
     return { shell, damage, eliminated };
@@ -1238,9 +1519,8 @@ export class GameEngine {
     this.clearTimers();
     this.phase = 'ROUND_END';
 
-    const human = this.players[0];
-    if (!human || human.eliminated || human.hp <= 0) {
-      this.finishGame(false, 'You were eliminated by the Center Turret. Only one walks out of the Black Room.');
+    if (!this.hasActiveHuman()) {
+      this.finishGame(false, 'All operators flatlined. The Black Room claims another debt.');
       return;
     }
 
@@ -1255,8 +1535,72 @@ export class GameEngine {
       survivorsCount: active.length,
     });
 
-    if (active.length === 1 && active[0].id === 'human') {
-      this.finishGame(true, 'LAST PLAYER STANDING! Every rival flatlined — you own the Black Room!');
+    if (active.length === 1 && !active[0].isBot) {
+      // EXTRA ROUND: Final Overtime Boss ("THE WARDEN // OVERSEER")!
+      if (this.enableExtraRound && !this.extraRoundTriggered) {
+        this.extraRoundTriggered = true;
+        const survivor = active[0];
+        survivor.hp = Math.min(survivor.maxHp, survivor.hp + 1);
+        if (survivor.inventory.length < 4) {
+          survivor.inventory.push(this.drawRandomItem());
+        }
+
+        const deadBotIdx = this.players.findIndex((p) => p.isBot && p.eliminated);
+        const bossSeatIndex = deadBotIdx >= 0 ? this.players[deadBotIdx].seatIndex : this.players.length;
+        const wardenAppearance = createWardenAppearance();
+        const warden: PlayerState = {
+          id: 'bot-warden',
+          name: 'WARDEN // OVERSEER',
+          seatIndex: bossSeatIndex,
+          isBot: true,
+          archetype: 'TACTICAL',
+          accentColor: wardenAppearance.accentColor,
+          appearance: wardenAppearance,
+          hp: Math.max(3, survivor.maxHp),
+          maxHp: Math.max(3, survivor.maxHp),
+          cards: [],
+          inventory: ['MAGNIFIER', 'SAW'],
+          itemsUsedThisTurn: 0,
+          stood: false,
+          busted: false,
+          eliminated: false,
+          handcuffed: false,
+          armor: false,
+          sawed: false,
+          reverseMagnet: false,
+          panic: false,
+          tilt: false,
+          knownCurrentShell: null,
+        };
+
+        if (deadBotIdx >= 0) {
+          this.players[deadBotIdx] = warden;
+        } else {
+          this.players.push(warden);
+        }
+
+        this.round += 1;
+        this.events.emit('EXTRA_ROUND_BOSS_ENTERED', { boss: { ...warden }, round: this.round });
+        this.events.emit('LOG_MESSAGE', {
+          text: `🔥 EXTRA ROUND! WARDEN // OVERSEER enters for Final Overtime (+1 HP granted)!`,
+          tone: 'danger',
+        });
+        this.emitStateUpdate();
+
+        this.schedule(() => {
+          if (this.phase === 'ROUND_END') {
+            this.startRound();
+          }
+        }, this.timings.roundEndDelayMs);
+        return;
+      }
+
+      this.finishGame(
+        true,
+        this.extraRoundTriggered
+          ? `${active[0].name} DEFEATED THE WARDEN! Ultimate champion of the Black Room!`
+          : `LAST SURVIVOR! ${active[0].name} owns the Black Room!`,
+      );
       return;
     }
 
@@ -1284,7 +1628,7 @@ export class GameEngine {
     }
 
     const alive = this.getActivePlayers();
-    const winnerName = victory ? this.players[0]?.name ?? 'YOU' : alive[0]?.name ?? 'THE TURRET';
+    const winnerName = victory ? alive[0]?.name ?? this.players[0]?.name ?? 'YOU' : alive[0]?.name ?? 'THE TURRET';
 
     this.emitStateUpdate();
     this.events.emit('GAME_OVER', {
@@ -1305,8 +1649,10 @@ export class GameEngine {
       shells: [...this.shells],
       initialShellBatch: [...this.initialShellBatch],
       shellDisguised: this.shellDisguised,
+      shellDisguisedById: this.shellDisguisedById,
       players: this.players.map((p) => ({
         ...p,
+        appearance: { ...p.appearance },
         cards: p.cards.map((c) => ({ ...c })),
         inventory: [...p.inventory],
       })),
@@ -1315,6 +1661,9 @@ export class GameEngine {
       turretSelfShotUsedThisRound: this.turretSelfShotUsedThisRound,
       pendingTargetPurpose: this.pendingTargetPurpose,
       pendingItemIndex: this.pendingItemIndex,
+      extraRoundTriggered: this.extraRoundTriggered,
+      holeCardsRevealed: this.holeCardsRevealed,
+      difficulty: this.difficulty,
     };
   }
 
@@ -1330,9 +1679,16 @@ export class GameEngine {
     this.currentTurnIndex = dto.currentTurnIndex;
     this.shells = [...dto.shells];
     this.initialShellBatch = [...dto.initialShellBatch];
-    this.shellDisguised = dto.shellDisguised;
+    this.shellDisguised = Boolean(dto.shellDisguised);
+    this.shellDisguisedById = dto.shellDisguisedById ?? null;
+    this.extraRoundTriggered = Boolean(dto.extraRoundTriggered);
+    this.holeCardsRevealed = Boolean(dto.holeCardsRevealed);
+    this.difficulty = dto.difficulty ?? 'HARD';
     this.players = dto.players.map((p) => ({
       ...p,
+      appearance: p.appearance
+        ? { ...p.appearance }
+        : generateCharacterAppearance(1337 + p.seatIndex, p.seatIndex, p.isBot, p.name),
       cards: p.cards.map((c) => ({ ...c })),
       inventory: [...p.inventory],
     }));
@@ -1347,6 +1703,9 @@ export class GameEngine {
 
     if (this.phase === 'ROUND_END' || this.phase === 'SHELL_LOAD') {
       this.startRound();
+    } else if (this.phase === 'BUST_ROULETTE') {
+      this.phase = 'PLAYER_TURN';
+      this.advanceTurn();
     } else if (this.phase === 'PLAYER_TURN') {
       const current = this.getCurrentPlayer();
       if (current && !current.eliminated && !current.stood && !current.busted) {

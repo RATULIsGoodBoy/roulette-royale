@@ -437,6 +437,7 @@ export function renderRailPlaque(
   isTurretController: boolean,
   isTargetable: boolean,
   isHovered: boolean,
+  hideHoleCard = false,
 ): void {
   const { ctx, canvas, texture } = surface;
   const w = canvas.width;
@@ -505,12 +506,14 @@ export function renderRailPlaque(
   ctx.font = 'bold 24px "Courier New", monospace';
   ctx.fillText(status, w - 32, 46);
 
-  // Nixie-Amber Score Readout
-  const score = calculateHandScore(player.cards);
+  // Nixie-Amber Score Readout (respects hidden Hole Card before Showdown!)
+  const fullScore = calculateHandScore(player.cards);
+  const maskHole = hideHoleCard && !player.eliminated && !player.busted && fullScore.total !== 21 && player.cards.length > 1;
+  const visibleScore = maskHole ? calculateHandScore(player.cards.slice(1)).total : fullScore.total;
   ctx.textAlign = 'left';
-  ctx.fillStyle = player.eliminated ? '#5c1414' : player.busted ? '#ef4444' : '#f59e0b';
-  ctx.font = 'bold 62px "Courier New", monospace';
-  ctx.fillText(player.eliminated ? 'XX' : `${score.total}`, 32, 128);
+  ctx.fillStyle = player.eliminated ? '#5c1414' : player.busted ? '#ef4444' : maskHole ? '#38bdf8' : '#f59e0b';
+  ctx.font = maskHole ? 'bold 48px "Courier New", monospace' : 'bold 62px "Courier New", monospace';
+  ctx.fillText(player.eliminated ? 'XX' : maskHole ? `?+${visibleScore}` : `${fullScore.total}`, 32, 128);
 
   // Physical LED HP Bars
   for (let i = 0; i < player.maxHp; i += 1) {
@@ -562,5 +565,85 @@ export function createMicroTagSprite(text: string, color: string): THREE.Sprite 
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(0.46, 0.13, 1);
   sprite.renderOrder = 15;
+  return sprite;
+}
+
+export function createSpeechBubbleSprite(speakerName: string, text: string, accentColor: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 176;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Comic-noir rounded panel with bottom pointer tail
+  const x = 14;
+  const y = 10;
+  const w = 484;
+  const h = 128;
+  const r = 18;
+
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(280, y + h);
+  ctx.lineTo(256, y + h + 28);
+  ctx.lineTo(232, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+
+  ctx.fillStyle = 'rgba(10, 12, 17, 0.94)';
+  ctx.fill();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = accentColor;
+  ctx.stroke();
+
+  // Speaker header badge
+  ctx.fillStyle = accentColor;
+  ctx.font = 'bold 20px "Courier New", monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(speakerName.split(' ')[0].slice(0, 14).toUpperCase(), 34, 24);
+
+  // Word-wrapped dialogue text (up to 2 crisp lines)
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 28px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const words = text.trim().split(/\s+/);
+  const lines: string[] = [];
+  let cur = '';
+  for (const word of words) {
+    const test = cur ? `${cur} ${word}` : word;
+    if (test.length > 26 && cur) {
+      lines.push(cur);
+      cur = word;
+      if (lines.length === 1) break;
+    } else {
+      cur = test;
+    }
+  }
+  if (cur && lines.length < 2) lines.push(cur);
+  if (lines.length === 1) {
+    ctx.fillText(`"${lines[0]}"`, 256, 86);
+  } else {
+    ctx.font = 'bold 24px "Courier New", monospace';
+    ctx.fillText(`"${lines[0]}`, 256, 70);
+    ctx.fillText(`${lines[1]}"`, 256, 104);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.55, 0.54, 1);
+  sprite.renderOrder = 25;
   return sprite;
 }

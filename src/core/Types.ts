@@ -18,7 +18,8 @@ export type ItemId =
   | 'REVERSE_MAGNET'
   | 'FAKE_PAINT'
   | 'RIGGED_DICE'
-  | 'PANIC_BUTTON';
+  | 'PANIC_BUTTON'
+  | 'ADRENALINE';
 
 export interface ItemMeta {
   id: ItemId;
@@ -112,6 +113,15 @@ export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
     icon: '🚨',
     color: '#ef4444',
   },
+  ADRENALINE: {
+    id: 'ADRENALINE',
+    name: 'Adrenaline Injector',
+    shortCode: 'STEAL',
+    description: 'Steal a random tactical item from an opponent into your hand!',
+    icon: '💉',
+    color: '#10b981',
+    requiresTarget: true,
+  },
 };
 
 export const ALL_ITEM_IDS: ItemId[] = [
@@ -125,6 +135,7 @@ export const ALL_ITEM_IDS: ItemId[] = [
   'FAKE_PAINT',
   'RIGGED_DICE',
   'PANIC_BUTTON',
+  'ADRENALINE',
 ];
 
 export const CARD_PHASE_ONLY_ITEMS: ItemId[] = ['HANDCUFFS', 'RIGGED_DICE', 'PANIC_BUTTON'];
@@ -178,6 +189,29 @@ export const ROUND_MODIFIERS: Record<RoundModifierId, RoundModifierMeta> = {
 
 export type BotArchetype = 'AGGRESSIVE' | 'TACTICAL' | 'CAUTIOUS' | 'HIGH_ROLLER';
 
+export type MaskStyle =
+  | 'BALLISTIC_VISOR'
+  | 'ONI_DEMON'
+  | 'GAS_RESPIRATOR'
+  | 'CYBER_CYCLOPS'
+  | 'SKULL_PLATE'
+  | 'WELDER_CAGE';
+
+export type HeadgearStyle = 'NONE' | 'FEDORA_NOIR' | 'COMBAT_HOOD' | 'SPIKED_CROWN' | 'OFFICER_CAP';
+
+export interface CharacterAppearance {
+  seed: number;
+  codename: string;
+  title: string;
+  maskStyle: MaskStyle;
+  headgear: HeadgearStyle;
+  coatColor: string;
+  accentColor: string;
+  metalColor: string;
+  voicePitchHz: number;
+  voiceWaveform: 'sawtooth' | 'square' | 'triangle';
+}
+
 export type GamePhase =
   | 'LOBBY'
   | 'SHELL_LOAD'
@@ -195,6 +229,7 @@ export interface PlayerState {
   isBot: boolean;
   archetype: BotArchetype;
   accentColor: string;
+  appearance: CharacterAppearance;
   hp: number;
   maxHp: number;
   cards: Card[];
@@ -216,6 +251,10 @@ export interface GameConfig {
   playerName: string;
   totalPlayers: number;
   startingHp: number;
+  humanPlayers?: number;
+  difficulty?: 'HARD' | 'BRUTAL';
+  enableExtraRound?: boolean;
+  playerSeed?: number;
 }
 
 export interface HandScore {
@@ -234,12 +273,16 @@ export interface GameStateDTO {
   shells: ShellType[];
   initialShellBatch: ShellType[];
   shellDisguised: boolean;
+  shellDisguisedById: string | null;
   players: PlayerState[];
   turretControllerId: string | null;
   turretBonusDamage: number;
   turretSelfShotUsedThisRound: boolean;
-  pendingTargetPurpose: 'TURRET_FIRE' | 'HANDCUFFS' | null;
+  pendingTargetPurpose: 'TURRET_FIRE' | 'HANDCUFFS' | 'ADRENALINE' | null;
   pendingItemIndex: number | null;
+  extraRoundTriggered: boolean;
+  holeCardsRevealed: boolean;
+  difficulty: 'HARD' | 'BRUTAL';
 }
 
 export interface CareerStats {
@@ -276,7 +319,7 @@ export interface GameEventMap {
   TURRET_WINNER_CROWNED: { winnerId: string | null; score: number; isTieBreak: boolean };
   TARGET_SELECT_REQUIRED: {
     shooterId: string;
-    purpose: 'TURRET_FIRE' | 'HANDCUFFS';
+    purpose: 'TURRET_FIRE' | 'HANDCUFFS' | 'ADRENALINE';
     validTargetIds: string[];
     canShootSelf: boolean;
   };
@@ -296,9 +339,11 @@ export interface GameEventMap {
     isSelfShot: boolean;
   };
   SELF_SHOT_EXTRA_TURN: { playerId: string; bonusItem: ItemId | null; bonusDamage: number };
+  CARDS_SYNCHRONIZED: { playerId: string; cards: Card[] };
+  EXTRA_ROUND_BOSS_ENTERED: { boss: PlayerState; round: number };
   ROUND_ENDED: { round: number; survivorsCount: number };
   GAME_OVER: { victory: boolean; reason: string; roundsSurvived: number; winnerName: string };
-  BOT_DIALOGUE: { playerId: string; seatIndex: number; text: string; mood: BotReactionMood };
+  BOT_DIALOGUE: { playerId: string; seatIndex: number; text: string; mood: BotReactionMood; isHuman?: boolean };
   STATE_UPDATED: { state: GameStateDTO };
   LOG_MESSAGE: { text: string; tone: 'info' | 'danger' | 'accent' | 'success' | 'warn' };
 }

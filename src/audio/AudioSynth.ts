@@ -1,3 +1,5 @@
+import type { BotReactionMood } from '../core/Types.ts';
+
 export class AudioSynth {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -409,6 +411,56 @@ export class AudioSynth {
       gain.connect(this.masterGain);
       osc.start(t);
       osc.stop(t + 0.045);
+    }
+  }
+
+  playCharacterVoice(
+    pitchHz: number,
+    waveform: OscillatorType,
+    wordCount: number,
+    mood: BotReactionMood,
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const syllables = Math.min(6, Math.max(2, wordCount));
+    const moodPitchMult =
+      mood === 'panic' || mood === 'cower' ? 1.24 : mood === 'celebrate' ? 1.12 : mood === 'taunt' ? 0.92 : 1.0;
+
+    for (let i = 0; i < syllables; i += 1) {
+      const t = now + i * 0.068;
+      const dur = 0.052;
+      const osc = this.ctx.createOscillator();
+      const formant = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+
+      osc.type = waveform;
+      const jitter = 0.92 + ((i * 37) % 17) * 0.012;
+      const startFreq = Math.max(65, pitchHz * moodPitchMult * jitter);
+      const endFreq =
+        mood === 'taunt'
+          ? startFreq * 0.84
+          : mood === 'celebrate' || mood === 'panic'
+            ? startFreq * 1.14
+            : startFreq * 0.96;
+
+      osc.frequency.setValueAtTime(startFreq, t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(55, endFreq), t + dur);
+
+      formant.type = 'bandpass';
+      formant.frequency.setValueAtTime(850 + ((i * 211) % 620), t);
+      formant.Q.value = 2.4;
+
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.14, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+      osc.connect(formant);
+      formant.connect(gain);
+      gain.connect(this.masterGain);
+      if (this.reverbNode) gain.connect(this.reverbNode);
+
+      osc.start(t);
+      osc.stop(t + dur + 0.01);
     }
   }
 

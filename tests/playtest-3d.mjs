@@ -4,7 +4,7 @@ import path from 'node:path';
 import { chromium } from '/home/eyamim/.hermes/hermes-agent/node_modules/playwright/index.mjs';
 
 const DIST_DIR = '/home/eyamim/Projects/black-room-v2/dist';
-const OUT_DIR = '/home/eyamim/.gemini/antigravity-cli/brain/ca9b5e78-8579-40a5-8d72-89b4a91713be';
+const OUT_DIR = '/home/eyamim/.gemini/antigravity-cli/brain/5e2f6019-71f9-4210-b4fc-9cdbb50eaacc';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -41,7 +41,7 @@ function startStaticServer(rootDir) {
 async function runPlaytest() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const { server, url } = await startStaticServer(DIST_DIR);
-  console.log(`[PLAYTEST v3.0] Serving dist at ${url}`);
+  console.log(`[PLAYTEST v4.0] Serving dist at ${url}`);
 
   const errors = [];
   let browser;
@@ -67,7 +67,6 @@ async function runPlaytest() {
       ],
     });
 
-    // === 1. DESKTOP 1440x900 SEATED POV + OVERHEAD TOP VIEW ===
     const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await desktopCtx.newPage();
     page.on('pageerror', (err) => errors.push(`DESKTOP PAGEERROR: ${err.message}`));
@@ -76,48 +75,63 @@ async function runPlaytest() {
     });
 
     await page.goto(url, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(900);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v31_01_desktop_seated.png') });
-    console.log('[PLAYTEST v3.1] Captured v31_01_desktop_seated.png');
+    await page.waitForTimeout(800);
 
-    // Verify PA toggle button cycles cleanly: PA: MAJOR -> PA: ALL -> PA: OFF -> PA: MAJOR
-    const paInitial = await page.textContent('#btn-pa');
-    await page.click('#btn-pa');
-    const paSecond = await page.textContent('#btn-pa');
-    await page.click('#btn-pa');
-    const paThird = await page.textContent('#btn-pa');
-    await page.click('#btn-pa');
-    const paFourth = await page.textContent('#btn-pa');
-    console.log(`[PLAYTEST v3.1] PA Toggle Cycle: ${paInitial} -> ${paSecond} -> ${paThird} -> ${paFourth}`);
-    if (paInitial !== 'PA: MAJOR' || paSecond !== 'PA: ALL' || paThird !== 'PA: OFF' || paFourth !== 'PA: MAJOR') {
-      errors.push(`PA toggle mismatch: ${paInitial} -> ${paSecond} -> ${paThird} -> ${paFourth}`);
+    // 1. Verify Procedural Character Reroll switches to 3rd-Person preview!
+    await page.click('#btn-reroll');
+    await page.waitForTimeout(700);
+    const camAfterReroll = await page.textContent('#btn-camera');
+    console.log(`[PLAYTEST v4.0] Camera after CHAR REROLL: ${camAfterReroll}`);
+    if (camAfterReroll !== 'CAM: 3RD') {
+      errors.push(`Expected CAM: 3RD after reroll, got ${camAfterReroll}`);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, 'v40_01_lobby_3rd_person_char.png') });
+
+    // 2. Verify Full 4-Mode Camera Cycle (3RD -> ACT -> TOP -> 1ST -> 3RD)
+    await page.click('#btn-camera');
+    const cAct = await page.textContent('#btn-camera');
+    await page.click('#btn-camera');
+    const cTop = await page.textContent('#btn-camera');
+    await page.click('#btn-camera');
+    const c1st = await page.textContent('#btn-camera');
+    console.log(`[PLAYTEST v4.0] Camera cycle: ${camAfterReroll} -> ${cAct} -> ${cTop} -> ${c1st}`);
+    if (cAct !== 'CAM: ACT' || cTop !== 'CAM: TOP' || c1st !== 'CAM: 1ST') {
+      errors.push(`Camera cycle mismatch: ${cAct}, ${cTop}, ${c1st}`);
     }
 
+    // 3. Verify Multiplayer Room Code Host UI
+    await page.click('#btn-mp-toggle');
+    await page.click('#btn-mp-host');
+    const roomVal = await page.inputValue('#mp-code-input');
+    console.log(`[PLAYTEST v4.0] Hosted P2P Room Code: ${roomVal}`);
+    if (!roomVal.startsWith('BR-')) {
+      errors.push(`Expected BR- room code, got ${roomVal}`);
+    }
+    await page.click('#btn-mp-leave');
+    await page.click('#btn-mp-toggle');
+
+    // 4. Start Match & Test Player Talking + 3rd Person Gameplay
     await page.click('#btn-deal');
     await page.waitForFunction(() => !document.getElementById('turn-dock')?.classList.contains('hidden'), {
       timeout: 15000,
     });
-    await page.waitForTimeout(700);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v31_02_desktop_player_turn.png') });
-    console.log('[PLAYTEST v3.1] Captured v31_02_desktop_player_turn.png');
+    await page.waitForTimeout(500);
 
-    // Toggle Overhead Top View (verify ZERO lamp blocking!)
+    // Switch to 3rd person and speak a taunt!
     await page.click('#btn-camera');
-    await page.waitForTimeout(1000);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v31_03_desktop_top_view.png') });
-    console.log('[PLAYTEST v3.1] Captured v31_03_desktop_top_view.png');
-
-    // Back to Seated POV & Stand to observe clean bot turn
-    await page.click('#btn-camera');
+    await page.click('.taunt-chip[data-taunt="IT\'S LIVE!"]');
     await page.waitForTimeout(700);
+    await page.screenshot({ path: path.join(OUT_DIR, 'v40_02_gameplay_3rd_person_talk.png') });
+
+    // Stand and observe bot turn with 3D speech bubble + Action Cam
+    await page.click('#btn-camera');
     await page.click('#btn-stand');
-    await page.waitForTimeout(1400);
-    await page.screenshot({ path: path.join(OUT_DIR, 'v31_04_desktop_bot_turn.png') });
-    console.log('[PLAYTEST v3.1] Captured v31_04_desktop_bot_turn.png');
+    await page.waitForTimeout(1600);
+    await page.screenshot({ path: path.join(OUT_DIR, 'v40_03_action_cam_bot_turn.png') });
 
     await desktopCtx.close();
 
-    // === 2. MOBILE PHONE PORTRAIT 390x844 ===
+    // 5. Mobile Portrait check
     const mobileCtx = await browser.newContext({
       viewport: { width: 390, height: 844 },
       isMobile: true,
@@ -128,24 +142,21 @@ async function runPlaytest() {
     mPage.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(`MOBILE CONSOLE_ERROR: ${msg.text()}`);
     });
-
     await mPage.goto(url, { waitUntil: 'networkidle' });
-    await mPage.waitForTimeout(900);
+    await mPage.waitForTimeout(700);
     await mPage.click('#btn-deal');
     await mPage.waitForFunction(() => !document.getElementById('turn-dock')?.classList.contains('hidden'), {
       timeout: 15000,
     });
-    await mPage.waitForTimeout(700);
-    await mPage.screenshot({ path: path.join(OUT_DIR, 'v31_05_mobile_player_turn.png') });
-    console.log('[PLAYTEST v3.1] Captured v31_05_mobile_player_turn.png');
-
+    await mPage.waitForTimeout(500);
+    await mPage.screenshot({ path: path.join(OUT_DIR, 'v40_04_mobile_turn.png') });
     await mobileCtx.close();
 
     if (errors.length > 0) {
-      console.error('[PLAYTEST v3.0] ERRORS:', errors);
+      console.error('[PLAYTEST v4.0] ERRORS:', errors);
       process.exitCode = 1;
     } else {
-      console.log('[PLAYTEST v3.0] ZERO desktop or mobile errors!');
+      console.log('[PLAYTEST v4.0] ZERO desktop or mobile errors!');
     }
   } finally {
     if (browser) await browser.close();
@@ -154,6 +165,6 @@ async function runPlaytest() {
 }
 
 runPlaytest().catch((err) => {
-  console.error('[PLAYTEST v3.0] Fatal error:', err);
+  console.error('[PLAYTEST v4.0] Fatal error:', err);
   process.exit(1);
 });

@@ -111,7 +111,7 @@ export class PaAnnouncer {
    * Resolves immediately when no PA announcement is playing/queued,
    * or waits until the active PA announcement chain completes (with a safety cap).
    */
-  waitForIdle(maxWaitMs = 10000): Promise<void> {
+  waitForIdle(maxWaitMs = 650): Promise<void> {
     if (!this.isBusy()) {
       return Promise.resolve();
     }
@@ -429,11 +429,12 @@ export class PaAnnouncer {
 
       const src = ctx.createBufferSource();
       src.buffer = buffer;
+      src.playbackRate.value = 1.18;
       src.connect(this.dspInput!);
       this.activeSource = src;
       src.onended = finish;
 
-      const safetyMs = Math.max(800, Math.ceil(buffer.duration * 1000) + 600);
+      const safetyMs = Math.max(700, Math.ceil((buffer.duration / 1.18) * 1000) + 450);
       const safetyTimer = setTimeout(finish, safetyMs);
 
       try {
@@ -470,6 +471,7 @@ export class PaAnnouncer {
   }
 
   announceItemUsed(itemId: ItemId): void {
+    if (itemId === 'ADRENALINE') return;
     const category = MAJOR_ITEMS.has(itemId) ? 'MAJOR' : 'ALL';
     this.enqueue([`item_${itemId}`], { chime: false, priority: 2, category });
   }
